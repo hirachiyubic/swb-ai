@@ -150,6 +150,23 @@ public class ArenaTests
     }
 
     [Fact]
+    public async Task WaitingWithoutPollPathRejoins()
+    {
+        // ルームマッチでは pollPath なしの waiting が返った（2026-12-17 実機）。join-game を送り直して待つ
+        var fake = new FakeArena();
+        int joins = 0;
+        fake.Handle = (req, _) => req.RequestUri!.AbsolutePath == "/api/join-game"
+            ? (++joins < 3
+                ? (HttpStatusCode.OK, """{"status":"waiting","gameId":null,"seat":null,"opponentName":null,"opponentRating":null}""")
+                : (HttpStatusCode.OK, """{"status":"matched","gameId":"g1","seat":0,"opponentName":"x","opponentRating":1500,"isRated":false}"""))
+            : (HttpStatusCode.NotFound, """{"error":"not_found","message":"?"}""");
+        var (gameId, _) = await Runner(fake, room: "r1").MatchAsync();
+        Assert.Equal("g1", gameId);
+        Assert.Equal(3, joins);
+        Assert.All(fake.Calls, c => Assert.Equal("/api/join-game?key=r1", c.Path));
+    }
+
+    [Fact]
     public async Task RetriesWithMoreChoicesOnInvalidChoices()
     {
         // リーサルのない局面にして、choices 付きの「人滅の執事をプレイ」だけを残す

@@ -22,6 +22,8 @@ IBot MakeBot() => opts.Get("bot", "rule") switch
 ArenaClient UserClient()
 {
     string key = Env("SVA_USER_KEY");
+    if (!key.StartsWith("sva_user_"))
+        throw new ArgumentException("SVA_USER_KEY には共通キー（sva_user_...）を入れてください。sva_key_... は対局用の個別キーで、SVA_API_KEY に入れます");
     return new ArenaClient(new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) }, key);
 }
 
@@ -66,7 +68,9 @@ try
             string key = Env("SVA_API_KEY");
             int? agentIndex = int.TryParse(Environment.GetEnvironmentVariable("SVA_AGENT_INDEX"), out var ai) ? ai : null;
             if (key.StartsWith("sva_user_") && agentIndex is null)
-                throw new ArgumentException("共通キーで対局するときは SVA_AGENT_INDEX も指定してください");
+                throw new ArgumentException("SVA_API_KEY に共通キー（sva_user_...）が入っています。setup で表示された個別キー（sva_key_...）を入れるか、共通キーのまま使うなら SVA_AGENT_INDEX にエージェント番号（swbai agents で確認）も入れてください");
+            if (!key.StartsWith("sva_user_") && !key.StartsWith("sva_key_"))
+                throw new ArgumentException("SVA_API_KEY の形式が違います（sva_key_... か sva_user_... のはずです）");
             var client = new ArenaClient(new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) }, key, agentIndex);
             var runner = new ArenaRunner(client, MakeBot(), cards,
                 new ArenaRunnerOptions { RoomKey = opts.GetOrNull("room") },
@@ -92,6 +96,17 @@ try
 catch (ArenaApiException e)
 {
     Console.Error.WriteLine($"API エラー: {e.Message}");
+    if (e.Status == System.Net.HttpStatusCode.Unauthorized) Console.Error.WriteLine("キーが正しいか（コピー漏れや余分な文字がないか）確認してください");
+    return 1;
+}
+catch (ArgumentException e)
+{
+    Console.Error.WriteLine($"設定エラー: {e.Message}");
+    return 2;
+}
+catch (HttpRequestException e)
+{
+    Console.Error.WriteLine($"通信エラー: {e.Message}（ネットワーク接続を確認してください）");
     return 1;
 }
 catch (OperationCanceledException)
@@ -100,8 +115,14 @@ catch (OperationCanceledException)
     return 130;
 }
 
-static string Env(string name) =>
-    Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : throw new ArgumentException($"環境変数 {name} が未設定です");
+static string Env(string name)
+{
+    string v = (Environment.GetEnvironmentVariable(name) ?? "").Trim();
+    if (v.Length == 0) throw new ArgumentException($"環境変数 {name} が未設定です");
+    if (v.Any(ch => ch > 0x7E || ch < 0x21))
+        throw new ArgumentException($"{name} に半角英数字以外の文字（全角文字や空白など）が入っています。マイページからキーをコピーし直してください");
+    return v;
+}
 
 sealed class Args
 {

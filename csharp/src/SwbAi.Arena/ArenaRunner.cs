@@ -58,9 +58,12 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
         while (resp.Status != "matched")
         {
             if (DateTime.UtcNow > deadline) throw new TimeoutException("マッチングが成立しませんでした");
-            if (resp.PollPath is null) throw new InvalidOperationException($"待機応答に pollPath がありません: status={resp.Status}");
+            if (resp.Status != "waiting") throw new InvalidOperationException($"想定外の join-game 応答です: status={resp.Status}");
             await Delay(_opt.MatchPollInterval, ct);
-            resp = await client.PollAsync(resp.PollPath, ct);
+            // pollPath が無い待機応答もある（公式サンプルも join-game を再送している）。そのときは join-game を送り直す
+            resp = resp.PollPath is string poll
+                ? await client.PollAsync(poll, ct)
+                : await client.JoinGameAsync(newGame: false, _opt.RoomKey, ct);
         }
         _log($"対局開始 game={resp.GameId} seat={resp.Seat} 相手={resp.OpponentName}({resp.OpponentRating}) rated={resp.IsRated}");
         return (resp.GameId!, resp.OpponentName);
