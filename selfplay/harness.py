@@ -4,7 +4,8 @@
         --bot-a "dotnet csharp/src/SwbAi.Cli/bin/Release/net8.0/swbai.dll stdio --bot rule" \
         --bot-b random
 
-Bot の指定は random（Python 内のランダム）か、標準入出力で話すコマンド。
+Bot の指定は random（Python 内のランダム）、teacher[:worlds[:beam]]（swb-core 付属の探索 Bot）、
+または標準入出力で話すコマンド。
 コマンド側の Bot には1行1JSONで
     {"type":"decide","seat":s,"view":<swb_core.live_view>,"options":[<swb_core.describe_action>...]}
 を送り、{"index":k} を受け取る。デッキは両者ともネメシス40枚（Nemesis-Champ と同じ）。
@@ -83,8 +84,33 @@ class ProcessBot:
         self.proc.wait(timeout=10)
 
 
+class TeacherBot:
+    """swb-core 付属の探索 Bot（公開情報のみ、相手手札はクラスの候補から推定）。spec は teacher[:worlds[:beam]]。"""
+
+    def __init__(self, spec: str, seed: int):
+        parts = spec.split(":")
+        worlds = int(parts[1]) if len(parts) > 1 else 6
+        beam = int(parts[2]) if len(parts) > 2 else 24
+        self.name = spec
+        self.t = sc.Teacher(worlds=worlds, beam=beam, seed=seed)
+        self.latency: list[float] = []
+
+    def decide(self, game, seat: int, actions: list[int]) -> int:
+        t0 = time.perf_counter()
+        a = self.t.act(game)
+        self.latency.append(time.perf_counter() - t0)
+        return actions.index(a)
+
+    def close(self) -> None:
+        pass
+
+
 def make_bot(spec: str, seed: int):
-    return RandomBot(seed) if spec == "random" else ProcessBot(spec)
+    if spec == "random":
+        return RandomBot(seed)
+    if spec.startswith("teacher"):
+        return TeacherBot(spec, seed)
+    return ProcessBot(spec)
 
 
 def play(bots: list, seed: int, max_steps: int) -> dict:
@@ -153,7 +179,7 @@ def main() -> None:
         "seconds": time.perf_counter() - t0,
     }
     for name, bot in (("a", a), ("b", b)):
-        if isinstance(bot, ProcessBot) and bot.latency:
+        if isinstance(bot, (ProcessBot, TeacherBot)) and bot.latency:
             lat = sorted(bot.latency)
             out[f"{name}_latency_ms_p50"] = lat[len(lat) // 2] * 1000
             out[f"{name}_latency_ms_max"] = lat[-1] * 1000

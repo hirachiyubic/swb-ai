@@ -26,3 +26,8 @@ C# の実装と使い方は [csharp/README.md](csharp/README.md)。
 - `data/cards.json`：swb-core のカードデータから作ったコスト・種別・攻撃力・体力の表（`selfplay/make_cards.py`）
 
 swb-core のネメシスミラーで RuleBot はランダムに 99.1%（1,000局）勝ち越し。
+
+## 段階2：BC（模倣学習）の準備（2026-12-17）
+
+[stage2/README.md](stage2/README.md)。Colab では `stage2/stage2_colab.ipynb` を実行する（棋譜づくりは CPU、学習は L4、Drive に保存・再開）。
+教師は swb-core 付属の探索 Bot（RuleBot に 30戦全勝）。`selfplay/harness.py` も `--bot-a teacher:2:8` で探索 Bot を使える。

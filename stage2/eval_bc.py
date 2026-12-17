@@ -1,0 +1,84 @@
+"""段階2: 学習した BC 方策を swb-core で対戦させて強さを測る（CPU で十分）。
+
+    python -B eval_bc.py --core /path/to/swb-core --model /path/to/bc/ckpt/best.pt [--games 100] [--opponents random,teacher:2:8]
+
+方策は合法手の中でロジット最大の手を選ぶ（Greedy）。各相手と先後入れ替えで games×2 局。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import swb_core as sc
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gen_bc import NEMESIS_CLASS, deck_ids  # noqa: E402
+from train_bc import BCNet  # noqa: E402
+
+
+class PolicyBot:
+    def __init__(self, path: Path):
+        ck = torch.load(path, map_location="cpu")
+        a = ck["args"]
+        self.net = BCNet(a["hidden"], a["hidden2"]).eval()
+        self.net.load_state_dict(ck["model"])
+
+    @torch.no_grad()
+    def act(self, g, acts):
+        obs = torch.from_numpy(np.frombuffer(g.observation_v4(), np.uint8).astype(np.float32))[None]
+        logits, _ = self.net(obs)
+        lg = logits[0].numpy()
+        return max(acts, key=lambda a: lg[a])
+
+
+def opponent(spec: str, seed: int):
+    if spec == "random":
+        rng = random.Random(seed)
+        return lambda g, acts: rng.choice(acts)
+    parts = spec.split(":")
+    t = sc.Teacher(worlds=int(parts[1]) if len(parts) > 1 else 2, beam=int(parts[2]) if len(parts) > 2 else 8, seed=seed)
+    return lambda g, acts: t.act(g)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--core", type=Path, required=True)
+    ap.add_argument("--model", type=Path, required=True)
+    ap.add_argument("--games", type=int, default=100)
+    ap.add_argument("--opponents", default="random,teacher:2:8")
+    ap.add_argument("--seed", type=int, default=12345)
+    args = ap.parse_args()
+    sc.load_bundle(str(args.core / "data" / "bundle.json"))
+    bot = PolicyBot(args.model)
+    ids = deck_ids()
+    report = {"model": str(args.model)}
+    for spec in args.opponents.split(","):
+        opp = opponent(spec, args.seed)
+        wins = games = 0
+        t0 = time.time()
+        for i in range(args.games):
+            for me in (0, 1):
+                seed = args.seed + i
+                g = sc.Game(ids, NEMESIS_CLASS, ids, NEMESIS_CLASS, seed)
+                g.reset(seed)
+                for _ in range(3000):
+                    acts = g.legal_actions()
+                    a = bot.act(g, acts) if g.decision_player == me else opp(g, acts)
+                    _, term, trunc = g.step(a)
+                    if term or trunc:
+                        break
+                games += 1
+                wins += int(g.winner == me)
+        report[spec] = {"games": games, "wins": wins, "win_rate": wins / games, "seconds": round(time.time() - t0, 1)}
+        print(json.dumps({spec: report[spec]}), flush=True)
+    print(json.dumps(report, indent=1))
+
+
+if __name__ == "__main__":
+    main()
