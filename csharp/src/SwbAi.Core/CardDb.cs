@@ -32,14 +32,6 @@ public sealed class CardDb
         return new CardDb(cards);
     }
 
-    /// <summary>実行ファイルの隣の data/cards.json、なければリポジトリの data/cards.json を探す。</summary>
-    public static CardDb LoadDefault()
-    {
-        var candidates = new List<string> { Path.Combine(AppContext.BaseDirectory, "data", "cards.json") };
-        var dir = new DirectoryInfo(Directory.GetCurrentDirectory());
-        for (; dir != null; dir = dir.Parent)
-            candidates.Add(Path.Combine(dir.FullName, "data", "cards.json"));
-        var found = candidates.FirstOrDefault(File.Exists);
-        return found is null ? Empty : Load(found);
-    }
+    public static CardDb LoadDefault() =>
+        DataFiles.Find("cards.json") is string f ? Load(f) : Empty;
 }

@@ -119,6 +119,57 @@ public static partial class ArenaAdapter
         return req;
     }
 
+    private static string? HintAction(string? moveKind) => moveKind switch
+    {
+        "Play" => "play",
+        "PlayEnhanced" => "enhance",
+        "PlayAsAccelerate" => "accelerate",
+        "PlayAsAmulet" => "crystallize",
+        "Evolve" => "evolve",
+        "SuperEvolve" => "super_evolve",
+        "Act" => "activate",
+        _ => null,
+    };
+
+    /// <summary>
+    /// 先頭の選択（a.Choices）を Bot に渡す候補にする。選択ヒント表で対象の種類が分かり、
+    /// 盤面・手札から組み立てた候補の数が choices の数と一致したときだけ、中身（位置・カード）付きにする。
+    /// それ以外は中身なし（Zone=Unknown）の候補になり、RuleBot は先頭を選ぶ。
+    /// </summary>
+    public static List<Candidate> ChoiceCandidates(LegalAction a, GameView v, ChoiceHints hints)
+    {
+        var nums = a.Choices ?? [];
+        List<Candidate> Opaque() => nums.Select(n => new Candidate(ActKind.Choose,
+            Choice: new ChoiceTarget(ChoiceZone.Unknown, null, null, null, $"#{n}"), Label: $"#{n}")).ToList();
+
+        if (HintAction(a.MoveKind) is not string act || hints.Get(act, a.CardId ?? 0) is not ChoiceKind kind) return Opaque();
+
+        var options = new List<List<ChoiceTarget>>();
+        switch (kind)
+        {
+            case ChoiceKind.OwnHand:
+                options.Add(v.Hand.Where(h => h.Slot != a.Index).Select(h => new ChoiceTarget(ChoiceZone.Hand, true, h.Slot, h.CardId)).ToList());
+                options.Add(v.Hand.Select(h => new ChoiceTarget(ChoiceZone.Hand, true, h.Slot, h.CardId)).ToList());
+                break;
+            case ChoiceKind.OppBoard:
+                options.Add(v.Opp.Board.Where(u => !u.IsAmulet && !u.Has(Kw.Ambush)).Select(u => Board(u, false)).ToList());
+                options.Add(v.Opp.Board.Where(u => !u.IsAmulet).Select(u => Board(u, false)).ToList());
+                options.Add(v.Opp.Board.Select(u => Board(u, false)).ToList());
+                break;
+            case ChoiceKind.OwnBoard:
+                bool fromBoard = a.MoveKind is "Evolve" or "SuperEvolve" or "Act";
+                options.Add(v.Me.Board.Where(u => !u.IsAmulet && !(fromBoard && u.Slot == a.Index)).Select(u => Board(u, true)).ToList());
+                options.Add(v.Me.Board.Where(u => !u.IsAmulet).Select(u => Board(u, true)).ToList());
+                options.Add(v.Me.Board.Select(u => Board(u, true)).ToList());
+                break;
+        }
+        var match = options.FirstOrDefault(o => o.Count == nums.Count);
+        if (match is null) return Opaque();
+        return match.Select((t, i) => new Candidate(ActKind.Choose, Choice: t with { Label = $"#{nums[i]}" }, Label: $"#{nums[i]} {t.Zone}{(t.Mine == true ? "(自分)" : "(相手)")} {t.CardId}")).ToList();
+
+        static ChoiceTarget Board(Unit u, bool mine) => new(ChoiceZone.Board, mine, u.Slot, u.CardId);
+    }
+
     /// <summary>
     /// 効果の選択番号の送り方を、試す順に並べる。SV AiRENA は先頭の選択候補しか教えないため、
     /// 400 invalid_choices が返ったら後続の選択として 0 を足して再送する。

@@ -24,7 +24,7 @@ public sealed class ArenaRunnerOptions
 }
 
 /// <summary>マッチング → 盤面取得 → 行動送信 を1局ずつ回す SV AiRENA 接続エージェント。</summary>
-public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, ArenaRunnerOptions? options = null, Action<string>? log = null)
+public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, ArenaRunnerOptions? options = null, Action<string>? log = null, ChoiceHints? hints = null)
 {
     private readonly ArenaRunnerOptions _opt = options ?? new();
     private readonly Action<string> _log = log ?? (_ => { });
@@ -117,8 +117,10 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
             int firstPick = 0;
             if (pick.Source.ActionType == "move" && pick.Source.Choices is { Count: > 1 } ch)
             {
-                var opts = ch.Select(n => new Candidate(ActKind.Choose, Choice: new ChoiceTarget(ChoiceZone.Unknown, null, null, null, $"#{n}"), Label: $"#{n}")).ToList();
-                firstPick = bot.Choose(view with { Phase = Phase.Choice }, opts);
+                var opts = ArenaAdapter.ChoiceCandidates(pick.Source, view, hints ?? ChoiceHints.Empty);
+                int k = Math.Clamp(bot.Choose(view with { Phase = Phase.Choice }, opts), 0, opts.Count - 1);
+                firstPick = k;
+                if (opts[k].Choice?.Zone != ChoiceZone.Unknown) _log($"    選択 {opts[k].Label}");
             }
 
             var baseReq = ArenaAdapter.ToRequest(pick, state.Seq);

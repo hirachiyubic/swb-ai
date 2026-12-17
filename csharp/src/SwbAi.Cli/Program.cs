@@ -9,22 +9,29 @@ using SwbAi.Core;
 
 var opts = Args.Parse(args);
 var cards = CardDb.LoadDefault();
+var hints = ChoiceHints.LoadDefault();
 string baseUrl = Environment.GetEnvironmentVariable("SVA_BASE_URL") ?? ArenaClient.DefaultBaseUrl;
 using var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
-IBot MakeBot() => opts.Get("bot", "rule") switch
+IBot MakeBot(string? name = null) => (name ?? opts.Get("bot", "rule")) switch
 {
     "random" => new RandomBot(opts.Int("seed")),
-    _ => new RuleBot(cards),
+    "rule" => new RuleBot(cards),
+    var other => throw new ArgumentException($"--bot は rule か random です（{other}）"),
 };
 
-ArenaClient UserClient()
+ArenaClient UserClientFor(int? agentIndex) =>
+    new(new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) }, UserKey(), agentIndex);
+
+ArenaClient UserClient() => UserClientFor(null);
+
+string UserKey()
 {
     string key = Env("SVA_USER_KEY");
     if (!key.StartsWith("sva_user_"))
         throw new ArgumentException("SVA_USER_KEY には共通キー（sva_user_...）を入れてください。sva_key_... は対局用の個別キーで、SVA_API_KEY に入れます");
-    return new ArenaClient(new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) }, key);
+    return key;
 }
 
 try
@@ -74,7 +81,7 @@ try
             var client = new ArenaClient(new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) }, key, agentIndex);
             var runner = new ArenaRunner(client, MakeBot(), cards,
                 new ArenaRunnerOptions { RoomKey = opts.GetOrNull("room") },
-                msg => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {msg}"));
+                msg => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {msg}"), hints);
             if (cards.Count == 0) Console.Error.WriteLine("警告: data/cards.json が見つかりません。手札コストが 0 として扱われます");
             var results = await runner.RunAsync(opts.Int("games") ?? 1, cts.Token);
             int wins = results.Count(r => r.Outcome == "win");
@@ -82,12 +89,19 @@ try
             return 0;
         }
 
+        case "selfplay":
+            return await SelfPlay.RunAsync(opts.Int("games") ?? 10, opts.GetOrNull("room"), opts.Get("agents", "1,2"),
+                MakeBot(opts.Get("bot-a", "rule")), MakeBot(opts.Get("bot-b", "rule")),
+                opts.Get("log-dir", "results"), cards, hints, UserClientFor, cts.Token);
+
         default:
             Console.WriteLine("""
                 swbai <command> [options]
                   setup  [--deck-name N] [--agent-name N]   ネメシス40枚を登録してエージェントを作る（SVA_USER_KEY）
                   agents                                    自分のエージェント一覧（SVA_USER_KEY）
                   play   [--games N] [--room KEY] [--bot rule|random]   SV AiRENA で対局（SVA_API_KEY）
+                  selfplay [--games N] [--agents 1,2] [--bot-a rule] [--bot-b rule] [--room KEY] [--log-dir results]
+                                                            自分のエージェント2体をルームマッチで連続対戦（SVA_USER_KEY）
                   stdio  [--bot rule|random] [--verbose]    selfplay/harness.py 用の標準入出力 Bot
                 """);
             return opts.Command is null or "help" ? 0 : 2;
