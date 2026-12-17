@@ -1,0 +1,5 @@
+*.whl
+__pycache__/
+.venv/
+.env
+results/
