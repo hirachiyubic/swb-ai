@@ -87,22 +87,26 @@ MAX_MINUTES = 170   # 1 回の実行で新しいシャードを始める締め�
 """),
     md("""
 ## B. 学習（L4 GPU ランタイム）
-`last.pt` があれば続きから再開します。設定（エポック数・層の幅）を変えたときは最初からになります。
+`last.pt` があれば続きから再開します。300 シャード（約 300 万局面、約 6 GB）でも L4 の GPU メモリ（24 GB）に載ります。
 """),
     code("""
-EPOCHS = 10
-!cd /content && python -B train_bc.py --data {DATA} --ckpt {CKPT} --epochs {EPOCHS}
+# 20 シャード（約 20 万局面）なら EPOCHS=10・1024/512 で十分。100〜300 シャードでは下の大きめの設定にする。
+# 設定を変えると last.pt からは再開せず最初から学習する（best.pt は上書きされる）。
+EPOCHS = 30
+HIDDEN, HIDDEN2 = 2048, 1024   # 約 580 万パラメータ。1 手の推論は CPU でも 1 ミリ秒未満の見込み
+CKPT_RUN = f'{CKPT}/h{HIDDEN}_e{EPOCHS}'   # 設定ごとに別フォルダに保存（前の結果を消さない）
+!cd /content && python -B train_bc.py --data {DATA} --ckpt {CKPT_RUN} --epochs {EPOCHS} --hidden {HIDDEN} --hidden2 {HIDDEN2}
 """),
     md("## C. 評価（ランダムと Teacher に、先後入れ替えで各 200 局）"),
     code("""
-!cd /content && python -B eval_bc.py --core /content/swb-core --model {CKPT}/best.pt --games 100 --opponents random,teacher:2:8 | tee /content/eval.json
+!cd /content && python -B eval_bc.py --core /content/swb-core --model {CKPT_RUN}/best.pt --games 100 --opponents random,teacher:2:8 | tee /content/eval.json
 """),
     code("""
 # 結果をまとめて Drive に保存し、表示（この出力を貼って返してください）
 import json, time, glob
-hist = [json.loads(l) for l in open(f'{CKPT}/history.jsonl')]
+hist = [json.loads(l) for l in open(f'{CKPT_RUN}/history.jsonl')]
 t = open('/content/eval.json').read(); ev = json.loads(t[t.rindex('\\n{\\n') + 1:] if '\\n{\\n' in t else t[t.index('{'):])
-summary = {'shards': len(glob.glob(f'{DATA}/shard_*.npz')), 'last_epoch': hist[-1], 'best_val_acc': max(h['val_acc'] for h in hist), 'eval': ev}
+summary = {'run': CKPT_RUN, 'shards': len(glob.glob(f'{DATA}/shard_*.npz')), 'last_epoch': hist[-1], 'best_val_acc': max(h['val_acc'] for h in hist), 'eval': ev}
 path = f"{SWB}/results/stage2_{time.strftime('%Y%m%d_%H%M')}.json"
 json.dump(summary, open(path, 'w'), indent=2)
 print(path); print(json.dumps(summary, indent=1, ensure_ascii=False))
