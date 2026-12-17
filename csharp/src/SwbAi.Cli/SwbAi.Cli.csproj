@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>swbai</AssemblyName>
+    <RootNamespace>SwbAi.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SwbAi.Core/SwbAi.Core.csproj" />
+    <ProjectReference Include="../SwbAi.Arena/SwbAi.Arena.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,148 @@
+using System.Net;
+using SwbAi.Core;
+
+namespace SwbAi.Arena;
+
+public sealed record GameResult(string GameId, int Seat, int? Winner, bool BothLose, int Turns, string? Opponent)
+{
+    public string Outcome => BothLose ? "both_lose" : Winner is null ? "no_result" : Winner == Seat ? "win" : "loss";
+}
+
+public sealed class ArenaRunnerOptions
+{
+    /// <summary>ルームマッチの合言葉。null なら公開レート戦。</summary>
+    public string? RoomKey { get; init; }
+
+    /// <summary>マッチング待機の確認間隔（API は30秒以内を要求）。</summary>
+    public TimeSpan MatchPollInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>相手の手番中に state を見に行く間隔。</summary>
+    public TimeSpan StatePollInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>この時間マッチしなければ諦める。</summary>
+    public TimeSpan MatchTimeout { get; init; } = TimeSpan.FromMinutes(30);
+}
+
+/// <summary>マッチング → 盤面取得 → 行動送信 を1局ずつ回す SV AiRENA 接続エージェント。</summary>
+public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, ArenaRunnerOptions? options = null, Action<string>? log = null)
+{
+    private readonly ArenaRunnerOptions _opt = options ?? new();
+    private readonly Action<string> _log = log ?? (_ => { });
+    private readonly HashSet<string> _finished = [];
+
+    public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
+
+    public async Task<List<GameResult>> RunAsync(int games, CancellationToken ct = default)
+    {
+        var results = new List<GameResult>();
+        for (int g = 0; g < games && !ct.IsCancellationRequested; g++)
+        {
+            var (gameId, opp) = await MatchAsync(ct);
+            var r = await PlayGameAsync(gameId, opp, ct);
+            results.Add(r);
+            int w = results.Count(x => x.Outcome == "win");
+            _log($"[{g + 1}/{games}] {r.Outcome} vs {r.Opponent} turns={r.Turns} game={r.GameId}  (通算 {w}勝{results.Count - w}敗)");
+        }
+        return results;
+    }
+
+    /// <summary>進行中の対局があれば再開し、なければキューに並んで相手を待つ。</summary>
+    public async Task<(string GameId, string? Opponent)> MatchAsync(CancellationToken ct = default)
+    {
+        var resp = await client.JoinGameAsync(newGame: false, _opt.RoomKey, ct);
+        if (resp.Status == "matched" && resp.GameId is string gid && _finished.Contains(gid))
+            resp = await client.JoinGameAsync(newGame: true, _opt.RoomKey, ct);
+
+        var deadline = DateTime.UtcNow + _opt.MatchTimeout;
+        if (resp.Status != "matched") _log($"マッチング待機中{(_opt.RoomKey is null ? "（レート戦）" : "（ルームマッチ）")}…");
+        while (resp.Status != "matched")
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("マッチングが成立しませんでした");
+            if (resp.PollPath is null) throw new InvalidOperationException($"待機応答に pollPath がありません: status={resp.Status}");
+            await Delay(_opt.MatchPollInterval, ct);
+            resp = await client.PollAsync(resp.PollPath, ct);
+        }
+        _log($"対局開始 game={resp.GameId} seat={resp.Seat} 相手={resp.OpponentName}({resp.OpponentRating}) rated={resp.IsRated}");
+        return (resp.GameId!, resp.OpponentName);
+    }
+
+    public async Task<GameResult> PlayGameAsync(string gameId, string? opponent = null, CancellationToken ct = default)
+    {
+        var state = await client.GetStateAsync(gameId, ct);
+        int idle = 0;
+        while (state.Status != "finished")
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!state.IsYourTurn)
+            {
+                await Delay(_opt.StatePollInterval, ct);
+                state = await client.GetStateAsync(gameId, ct);
+                continue;
+            }
+            var next = await ActOnceAsync(gameId, state, ct);
+            if (next.Seq == state.Seq && next.IsYourTurn && next.Status != "finished")
+            {
+                // 何も通らなかった。詰まり防止に少し待って取り直す
+                if (++idle > 5) throw new InvalidOperationException($"seq={state.Seq} でどの手も受理されませんでした");
+                await Delay(_opt.StatePollInterval, ct);
+                next = await client.GetStateAsync(gameId, ct);
+            }
+            else idle = 0;
+            state = next;
+        }
+        _finished.Add(gameId);
+        return new GameResult(gameId, state.YourSeat, state.Battle.Winner, state.Battle.IsBothLose, state.Battle.TotalTurns, opponent);
+    }
+
+    /// <summary>
+    /// 手番で1行動を決めて送る。choices が足りない（400 invalid_choices）なら後続の選択を足して再送し、
+    /// それでも通らない手は外して選び直す。409（seq 不一致など）は state を取り直して返す。
+    /// </summary>
+    public async Task<GameStateResponse> ActOnceAsync(string gameId, GameStateResponse state, CancellationToken ct = default)
+    {
+        var view = ArenaAdapter.ToView(state, cards);
+        var all = ArenaAdapter.ToCandidates(state, view, cards);
+        var banned = new HashSet<ArenaCandidate>();
+
+        while (true)
+        {
+            var pool = all.Where(c => !banned.Contains(c)).ToList();
+            if (pool.Count == 0) return state;
+            var pick = pool[Math.Clamp(bot.Choose(view, pool.Select(p => p.Candidate).ToList()), 0, pool.Count - 1)];
+
+            int firstPick = 0;
+            if (pick.Source.ActionType == "move" && pick.Source.Choices is { Count: > 1 } ch)
+            {
+                var opts = ch.Select(n => new Candidate(ActKind.Choose, Choice: new ChoiceTarget(ChoiceZone.Unknown, null, null, null, $"#{n}"), Label: $"#{n}")).ToList();
+                firstPick = bot.Choose(view with { Phase = Phase.Choice }, opts);
+            }
+
+            var baseReq = ArenaAdapter.ToRequest(pick, state.Seq);
+            foreach (var choices in ArenaAdapter.ChoiceAttempts(pick.Source, firstPick))
+            {
+                baseReq.Choices = choices;
+                try
+                {
+                    var next = await client.SubmitActionAsync(gameId, baseReq, ct);
+                    _log($"  seq={state.Seq} {pick.Candidate}{(choices is null ? "" : " choices=[" + string.Join(",", choices) + "]")}");
+                    return next;
+                }
+                catch (ArenaApiException e) when (e.Status == HttpStatusCode.BadRequest && e.Error == "invalid_choices")
+                {
+                    continue;
+                }
+                catch (ArenaApiException e) when (e.Status == HttpStatusCode.BadRequest)
+                {
+                    _log($"  拒否 {pick.Candidate}: {e.Error} {e.ApiMessage}");
+                    break;
+                }
+                catch (ArenaApiException e) when (e.Status == HttpStatusCode.Conflict)
+                {
+                    _log($"  409 {e.Error}: state を取り直します");
+                    return await client.GetStateAsync(gameId, ct);
+                }
+            }
+            banned.Add(pick);
+        }
+    }
+}
