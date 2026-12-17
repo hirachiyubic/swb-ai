@@ -19,7 +19,9 @@ import argparse
 import json
 import multiprocessing as mp
 import os
+import queue
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +35,18 @@ NEMESIS_DECK = {
 NEMESIS_CLASS = 7
 A = 112
 OBS = 1792
+
+
+JST = timezone(timedelta(hours=9))
+
+
+def jst(ts: float, seconds: bool = False) -> str:
+    return datetime.fromtimestamp(ts, JST).strftime("%H:%M:%S" if seconds else "%m/%d %H:%M")
+
+
+def hm(sec: float) -> str:
+    sec = max(0, int(sec))
+    return f"{sec // 3600}時間{sec % 3600 // 60:02d}分" if sec >= 3600 else f"{sec // 60}分"
 
 
 def deck_ids() -> list[int]:
@@ -68,7 +82,7 @@ def play_game(seed: int, teachers, max_steps: int = 3000):
     return rows, None
 
 
-def make_shard(args_tuple) -> dict:
+def make_shard(args_tuple, progress=None) -> dict:
     shard, out, games, worlds, beam, base_seed, core = args_tuple
     path = Path(out) / f"shard_{shard:05d}.npz"
     if path.exists():
@@ -82,6 +96,8 @@ def make_shard(args_tuple) -> dict:
     for gi in range(games):
         rows, winner = play_game(seed0 + gi, teachers)
         wins[2 if winner is None else winner] += 1
+        if progress is not None:
+            progress.put((shard, gi + 1, len(rows)))
         for obs, mask, action, q, turn, seat in rows:
             cols["obs"].append(obs)
             cols["mask"].append(mask)
@@ -120,6 +136,7 @@ def main() -> None:
     ap.add_argument("--beam", type=int, default=8, help="Teacher の自ターン内ビーム幅")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--max-minutes", type=float, default=0, help="この時間を過ぎたら新しいシャードを始めない（0 = 無制限）")
+    ap.add_argument("--progress-seconds", type=float, default=60, help="進み具合を表示する間隔（秒）")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     meta = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
@@ -127,28 +144,69 @@ def main() -> None:
     (args.out / "meta.json").write_text(json.dumps(meta, indent=1))
 
     todo = [s for s in range(args.shards) if not (args.out / f"shard_{s:05d}.npz").exists()]
-    print(f"未作成 {len(todo)} / {args.shards} シャード、workers={args.workers}", flush=True)
+    have = args.shards - len(todo)
+    total_games = len(todo) * args.games_per_shard
+    print(f"作成済み {have} / {args.shards} シャード、これから {len(todo)} シャード（{total_games:,} 局）、workers={args.workers}", flush=True)
+    print(f"進み具合を {args.progress_seconds} 秒ごとに表示します。止めても作成済みのシャードは残り、作りかけのシャードだけやり直しになります。", flush=True)
     deadline = time.time() + args.max_minutes * 60 if args.max_minutes > 0 else None
     jobs = [(s, str(args.out), args.games_per_shard, args.worlds, args.beam, args.seed, str(args.core)) for s in todo]
     done = samples = 0
+    games_done = {}    # シャード -> 終わった局数（作りかけを含む）
+    samples_live = {}  # シャード -> 作りかけの局面数
     t0 = time.time()
-    with mp.get_context("spawn").Pool(args.workers, maxtasksperchild=4) as pool:
-        pending = iter(jobs)
-        running = []
-        while True:
-            while len(running) < args.workers and (deadline is None or time.time() < deadline):
-                job = next(pending, None)
-                if job is None:
+    last_print = t0
+    stopped_by_deadline = False
+
+    def report(final: bool = False) -> None:
+        g = sum(games_done.values())
+        el = time.time() - t0
+        rate = g / el if el > 0 else 0
+        remain = (total_games - g) / rate if rate > 0 else float("nan")
+        live = samples + sum(samples_live.values())
+        eta = "" if rate == 0 or final else f"｜残り約 {hm(remain)}（日本時間 {jst(time.time() + remain)} ごろ）"
+        head = "終了" if final else "進み具合"
+        print(f"[{head}] {jst(time.time(), True)} 経過 {hm(el)}｜シャード {have + done}/{args.shards}｜"
+              f"局 {g:,}/{total_games:,}（{100 * g / max(1, total_games):.1f}%）｜局面 {live:,}｜{rate * 3600:.0f} 局/時{eta}", flush=True)
+
+    with mp.get_context("spawn").Manager() as manager:
+        progress = manager.Queue()
+        with mp.get_context("spawn").Pool(args.workers, maxtasksperchild=4) as pool:
+            pending = iter(jobs)
+            running = []
+            while True:
+                while len(running) < args.workers:
+                    if deadline is not None and time.time() >= deadline:
+                        stopped_by_deadline = True
+                        break
+                    job = next(pending, None)
+                    if job is None:
+                        break
+                    running.append(pool.apply_async(make_shard, (job, progress)))
+                if not running:
                     break
-                running.append(pool.apply_async(make_shard, (job,)))
-            if not running:
-                break
-            running[0].wait()
-            r = running.pop(0).get()
-            if not r.get("skipped"):
-                done += 1
-                samples += r["samples"]
-                print(json.dumps(r), flush=True)
+                # 進捗を受け取りながら、終わったシャードを回収する
+                try:
+                    while True:
+                        shard, g, n = progress.get(timeout=1.0)
+                        games_done[shard] = g
+                        samples_live[shard] = samples_live.get(shard, 0) + n
+                except queue.Empty:
+                    pass
+                for r in [r for r in running if r.ready()]:
+                    running.remove(r)
+                    res = r.get()
+                    if not res.get("skipped"):
+                        done += 1
+                        samples += res["samples"]
+                        samples_live.pop(res["shard"], None)
+                        games_done[res["shard"]] = res["games"]
+                        print(f"シャード {res['shard']} 完成: {res['games']} 局、{res['samples']:,} 局面、{hm(res['seconds'])}（Drive に保存済み）", flush=True)
+                if time.time() - last_print >= args.progress_seconds:
+                    report()
+                    last_print = time.time()
+    report(final=True)
+    if stopped_by_deadline:
+        print(f"--max-minutes（{args.max_minutes:g} 分）に達したので新しいシャードを始めずに止めました。同じセルを実行し直すと続きから作ります。", flush=True)
     hours = (time.time() - t0) / 3600
     print(json.dumps({"new_shards": done, "new_samples": samples, "hours": round(hours, 3),
                       "samples_per_hour": round(samples / hours) if hours > 0 else None}), flush=True)

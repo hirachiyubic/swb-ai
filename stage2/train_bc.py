@@ -44,7 +44,10 @@ def load_shards(data: Path):
     if not files:
         raise SystemExit(f"{data} に shard_*.npz がありません。先に gen_bc.py を回してください")
     train, val = [], []
-    for f in files:
+    print(f"シャードを読み込み中（{len(files)} 個）…", flush=True)
+    for k, f in enumerate(files, 1):
+        if k % 10 == 0:
+            print(f"  {k}/{len(files)}", flush=True)
         idx = int(Path(f).stem.split("_")[1])
         with np.load(f) as z:
             part = {k: z[k] for k in ("obs", "mask", "action", "outcome")}
@@ -149,7 +152,7 @@ def main() -> None:
             sched.step()
             tot += loss.item()
         stats = {"epoch": epoch, "train_loss": tot / steps_per_epoch, **evaluate(model, val, args.batch * 4), "seconds": round(time.time() - t0, 1)}
-        print(json.dumps(stats), flush=True)
+        print(f"エポック {epoch + 1}/{args.epochs}｜学習損失 {stats['train_loss']:.3f}｜検証 一致率 {stats['val_acc']:.3f}・価値誤差 {stats['val_value_mse']:.3f}｜{stats['seconds']} 秒", flush=True)
         with open(history_path, "a") as f:
             f.write(json.dumps(stats) + "\n")
         if stats["val_acc"] > best:

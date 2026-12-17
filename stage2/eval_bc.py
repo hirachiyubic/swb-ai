@@ -75,6 +75,10 @@ def main() -> None:
                         break
                 games += 1
                 wins += int(g.winner == me)
+            if (i + 1) % 10 == 0 or i + 1 == args.games:
+                el = time.time() - t0
+                left = el / games * (2 * args.games - games)
+                print(f"  {spec}: {games}/{2 * args.games} 局｜{wins} 勝（{wins / games:.1%}）｜経過 {el / 60:.0f} 分・残り約 {left / 60:.0f} 分", flush=True)
         report[spec] = {"games": games, "wins": wins, "win_rate": wins / games, "seconds": round(time.time() - t0, 1)}
         print(json.dumps({spec: report[spec]}), flush=True)
     print(json.dumps(report, indent=1))
