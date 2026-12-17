@@ -49,6 +49,7 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
     /// <summary>進行中の対局があれば再開し、なければキューに並んで相手を待つ。</summary>
     public async Task<(string GameId, string? Opponent)> MatchAsync(CancellationToken ct = default)
     {
+        _log($"SV AiRENA に参加リクエストを送ります{(_opt.RoomKey is null ? "（レート戦）" : $"（ルームマッチ 合言葉={_opt.RoomKey}）")}");
         var resp = await client.JoinGameAsync(newGame: false, _opt.RoomKey, ct);
         if (resp.Status == "matched" && resp.GameId is string gid && _finished.Contains(gid))
             resp = await client.JoinGameAsync(newGame: true, _opt.RoomKey, ct);
