@@ -16,3 +16,7 @@ Shadowverse: Worlds Beyond の対戦AI（SV AiRENA 向け）。公式の対戦�
 
 律速は CPU 側の対局。Colab では `stage0/stage0_colab.ipynb` をそのまま実行する。
 API キーなどの秘密情報はリポジトリに入れず、環境変数で渡す。
+
+## speed/ 自己対戦の高速化
+
+CPU の対局と GPU の推論を重ねるループと、その計測ノートブック。詳細は `speed/README.md`。

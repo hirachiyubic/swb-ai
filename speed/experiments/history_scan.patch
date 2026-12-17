@@ -1,0 +1,154 @@
+diff --git a/src/obs_v4/history.rs b/src/obs_v4/history.rs
+index f6781a5..8e2fc6e 100644
+--- a/src/obs_v4/history.rs
++++ b/src/obs_v4/history.rs
+@@ -7,6 +7,31 @@ fn history_vocab_err(tok: u32) -> Box<EngineError> {
+     EngineError::internal_box(format!("history card token {tok} exceeds obs_v4 vocab limit {V4_VOCAB_MAX_TOKEN}"))
+ }
+ 
++/// Walk `items` newest first, handing each record to `write` while its side
++/// still has free output slots. Once both sides are full, the older records
++/// only add to the per-side totals, so they are counted without the writer.
++#[inline(always)]
++fn scan_rev<T>(
++    items: &[T],
++    per_side: usize,
++    side_of: impl Fn(&T) -> usize,
++    mut write: impl FnMut(&T, usize, usize) -> RuleResult,
++) -> Result<[i64; 2], Box<EngineError>> {
++    let mut written = [0usize; 2];
++    let mut idx = items.len();
++    while idx > 0 && (written[0] < per_side || written[1] < per_side) {
++        idx -= 1;
++        let x = &items[idx];
++        let side = side_of(x);
++        if written[side] < per_side {
++            write(x, side, written[side])?;
++        }
++        written[side] += 1;
++    }
++    let older_op = items[..idx].iter().filter(|x| side_of(x) == 1).count();
++    Ok([(written[0] + idx - older_op) as i64, (written[1] + older_op) as i64])
++}
++
+ impl View<'_> {
+     pub(super) fn history(&self, out: &mut [u8]) -> RuleResult {
+         let Self { e, st, me, op, perspective, .. } = *self;
+@@ -15,15 +40,13 @@ impl View<'_> {
+         let cur_turn_u8 = c8(st.turn());
+         // Public histories can be replaced or edited in place. Count owners in the
+         // same pass as the visible records, even after their output slots fill.
+-        let mut log_totals = [0i64; 2];
+-        let mut log_written = [0usize; 2];
+         let mut valid_mask: u64 = 0;
+         let mut cur_turn_mask: u64 = 0;
+-        for x in e.public_log.iter().rev() {
+-            let side = usize::from(x.owner != pi);
+-            log_totals[side] += 1;
+-            let i = log_written[side];
+-            if i < V4_HISTORY_PER_SIDE {
++        let log_totals = scan_rev(
++            &e.public_log,
++            V4_HISTORY_PER_SIDE,
++            |x| usize::from(x.owner != pi),
++            |x, side, i| {
+                 let slot = side * V4_HISTORY_PER_SIDE + i;
+                 let b = V4_HISTORY_OFF + slot * V4_HISTORY_STRIDE;
+                 let tok = if x.card == 0 { 0u32 } else { (x.card as u32).saturating_add(1) };
+@@ -37,9 +60,9 @@ impl View<'_> {
+                 if x.turn == cur_turn_u8 {
+                     cur_turn_mask |= 1u64 << slot;
+                 }
+-                log_written[side] += 1;
+-            }
+-        }
++                Ok(())
++            },
++        )?;
+         put_u64(out, V4_HISTORY_MASKS_OFF, valid_mask);
+         put_u64(out, V4_HISTORY_MASKS_OFF + 8, cur_turn_mask);
+         out[V4_GLOBALS_OFF + 75] = c8(log_totals[0]);
+@@ -91,13 +114,11 @@ impl View<'_> {
+         }
+ 
+         // --------------------------------------------------------- 12. destroyed_followers (16 x 3 B)
+-        let mut df_totals = [0i64; 2];
+-        let mut df_written = [0usize; 2];
+-        for r in st.destroyed_followers.iter().rev() {
+-            let side = usize::from(r.owner != perspective);
+-            df_totals[side] += 1;
+-            let i = df_written[side];
+-            if i < V4_DESTROYED_FOLLOWERS_PER_SIDE {
++        let df_totals = scan_rev(
++            &st.destroyed_followers,
++            V4_DESTROYED_FOLLOWERS_PER_SIDE,
++            |r| usize::from(r.owner != perspective),
++            |r, side, i| {
+                 let b = V4_DESTROYED_FOLLOWERS_OFF
+                     + (side * V4_DESTROYED_FOLLOWERS_PER_SIDE + i) * V4_DESTROYED_FOLLOWERS_STRIDE;
+                 put_u16(out, b, card_token_v4_rule(r.definition)? as u32);
+@@ -105,18 +126,16 @@ impl View<'_> {
+                     | (((r.token && (side == 0 || r.definition.is_token())) as u8) << 4)
+                     | ((r.origin.derived_for(r.definition, r.source_origin, r.derived, side == 0) as u8) << 5)
+                     | (((r.destroyed_turn == st.turn()) as u8) << 6);
+-                df_written[side] += 1;
+-            }
+-        }
++                Ok(())
++            },
++        )?;
+ 
+         // --------------------------------------------------------- 13. destroyed_amulets (16 x 4 B, with crystallize & countdown)
+-        let mut da_totals = [0i64; 2];
+-        let mut da_written = [0usize; 2];
+-        for r in st.destroyed_amulets.iter().rev() {
+-            let side = usize::from(r.owner != perspective);
+-            da_totals[side] += 1;
+-            let i = da_written[side];
+-            if i < V4_DESTROYED_AMULETS_PER_SIDE {
++        let da_totals = scan_rev(
++            &st.destroyed_amulets,
++            V4_DESTROYED_AMULETS_PER_SIDE,
++            |r| usize::from(r.owner != perspective),
++            |r, side, i| {
+                 let b = V4_DESTROYED_AMULETS_OFF + (side * V4_DESTROYED_AMULETS_PER_SIDE + i) * V4_DESTROYED_AMULETS_STRIDE;
+                 put_u16(out, b, card_token_v4_rule(r.definition)? as u32);
+                 let is_cryst = r.play_mode_id.as_deref().is_some_and(|m| m.starts_with("crystallize"));
+@@ -126,26 +145,24 @@ impl View<'_> {
+                     | ((r.origin.derived_for(r.definition, r.source_origin, r.derived, side == 0) as u8) << 6)
+                     | (((r.destroyed_turn == st.turn()) as u8) << 7);
+                 out[b + 3] = r.summon_countdown.map_or(0, |cd| c8(cd + 1));
+-                da_written[side] += 1;
+-            }
+-        }
++                Ok(())
++            },
++        )?;
+ 
+         // --------------------------------------------------------- 14. follower_entries (16 x 3 B)
+-        let mut fe_totals = [0i64; 2];
+-        let mut fe_written = [0usize; 2];
+-        for r in st.follower_entries.iter().rev() {
+-            let side = usize::from(r.owner != perspective);
+-            fe_totals[side] += 1;
+-            let i = fe_written[side];
+-            if i < V4_FOLLOWER_ENTRIES_PER_SIDE {
++        let fe_totals = scan_rev(
++            &st.follower_entries,
++            V4_FOLLOWER_ENTRIES_PER_SIDE,
++            |r| usize::from(r.owner != perspective),
++            |r, side, i| {
+                 let b = V4_FOLLOWER_ENTRIES_OFF + (side * V4_FOLLOWER_ENTRIES_PER_SIDE + i) * V4_FOLLOWER_ENTRIES_STRIDE;
+                 put_u16(out, b, card_token_v4_rule(r.definition)? as u32);
+                 out[b + 2] = (encode_entry_cause(r.entry_cause) & 0x0F)
+                     | (((r.entered_turn == st.turn()) as u8) << 4)
+                     | (((r.entry_cause == "play") as u8) << 5);
+-                fe_written[side] += 1;
+-            }
+-        }
++                Ok(())
++            },
++        )?;
+ 
+         out[V4_GLOBALS_OFF + 77] = c8(df_totals[0]);
+         out[V4_GLOBALS_OFF + 78] = c8(df_totals[1]);
