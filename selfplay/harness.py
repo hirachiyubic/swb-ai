@@ -4,7 +4,7 @@
         --bot-a "dotnet csharp/src/SwbAi.Cli/bin/Release/net8.0/swbai.dll stdio --bot rule" \
         --bot-b random
 
-Bot の指定は random（Python 内のランダム）、teacher[:worlds[:beam]]（swb-core 付属の探索 Bot）、
+Bot の指定は random（Python 内のランダム）、teacher[:worlds[:beam]]（swb-core 付属の探索 Bot）、policy:<bc_policy.onnx か best.pt>（段階2の方策）、
 または標準入出力で話すコマンド。
 コマンド側の Bot には1行1JSONで
     {"type":"decide","seat":s,"view":<swb_core.live_view>,"options":[<swb_core.describe_action>...]}
@@ -105,7 +105,43 @@ class TeacherBot:
         pass
 
 
+class PolicyBot:
+    """段階2の BC 方策（bc_policy.onnx か best.pt）。合法手の中でロジット最大の手を選ぶ。spec は policy:<path>。"""
+
+    def __init__(self, spec: str):
+        import numpy as np
+        self.np = np
+        path = spec.split(":", 1)[1]
+        self.name = spec
+        if path.endswith(".onnx"):
+            import onnxruntime as ort
+            sess = ort.InferenceSession(path)
+            self.f = lambda x: sess.run(["logits"], {"obs": x})[0][0]
+        else:
+            import torch
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "stage2"))
+            from train_bc import BCNet
+            ck = torch.load(path, map_location="cpu")
+            net = BCNet(ck["args"]["hidden"], ck["args"]["hidden2"]).eval()
+            net.load_state_dict(ck["model"])
+            self.f = lambda x: net(torch.from_numpy(x))[0][0].detach().numpy()
+        self.latency: list[float] = []
+
+    def decide(self, game, seat: int, actions: list[int]) -> int:
+        t0 = time.perf_counter()
+        x = self.np.frombuffer(game.observation_v4(), self.np.uint8).astype(self.np.float32)[None]
+        lg = self.f(x)
+        k = max(range(len(actions)), key=lambda i: lg[actions[i]])
+        self.latency.append(time.perf_counter() - t0)
+        return k
+
+    def close(self) -> None:
+        pass
+
+
 def make_bot(spec: str, seed: int):
+    if spec.startswith("policy:"):
+        return PolicyBot(spec)
     if spec == "random":
         return RandomBot(seed)
     if spec.startswith("teacher"):
@@ -179,7 +215,7 @@ def main() -> None:
         "seconds": time.perf_counter() - t0,
     }
     for name, bot in (("a", a), ("b", b)):
-        if isinstance(bot, (ProcessBot, TeacherBot)) and bot.latency:
+        if isinstance(bot, (ProcessBot, TeacherBot, PolicyBot)) and bot.latency:
             lat = sorted(bot.latency)
             out[f"{name}_latency_ms_p50"] = lat[len(lat) // 2] * 1000
             out[f"{name}_latency_ms_max"] = lat[-1] * 1000
