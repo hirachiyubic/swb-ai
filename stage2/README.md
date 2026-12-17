@@ -1,6 +1,9 @@
 # 段階2：BC（模倣学習）
 
-Colab では `stage2_colab.ipynb` を開いて上から実行します（棋譜づくりは CPU ランタイム、学習は L4）。
+**全対面を放置で回すなら `stage2_all_colab.ipynb`**（L4 で「すべてのセルを実行」→ 棋譜づくり `GEN_HOURS` 時間 → 学習 → 21デッキ相手の評価、ログは Drive の `bc/logs/`）。
+相手デッキは `data/opponent_decks.json`（`make_opponent_decks.py` で SV AiRENA の公開ランキング上位から 7 クラス×3 デッキを選ぶ。2026-12-18 取得）。
+
+ネメシスミラーだけなら `stage2_colab.ipynb` を開いて上から実行します（棋譜づくりは CPU ランタイム、学習は L4）。
 結果は Drive の `MyDrive/swb/bc/`（`data/` に棋譜、`ckpt/` に重みと ONNX）に保存され、切れても続きから再開します。
 
 | ファイル | 中身 |

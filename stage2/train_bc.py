@@ -39,8 +39,11 @@ class BCNet(nn.Module):
         return self.policy(h), torch.tanh(self.value(h)).squeeze(-1)
 
 
-def load_shards(data: Path):
-    files = sorted(glob.glob(str(data / "shard_*.npz")))
+def load_shards(data: str):
+    """data はフォルダ1つか、カンマ区切りの複数フォルダ。"""
+    files = []
+    for d in str(data).split(","):
+        files += sorted(glob.glob(str(Path(d.strip()) / "shard_*.npz")))
     if not files:
         raise SystemExit(f"{data} に shard_*.npz がありません。先に gen_bc.py を回してください")
     train, val = [], []
@@ -100,7 +103,7 @@ def export_onnx(model, path: Path):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", type=Path, required=True)
+    ap.add_argument("--data", required=True, help="棋譜フォルダ（カンマ区切りで複数可）")
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--epochs", type=int, default=10)
     ap.add_argument("--batch", type=int, default=4096)

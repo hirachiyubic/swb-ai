@@ -113,8 +113,82 @@ print(path); print(json.dumps(summary, indent=1, ensure_ascii=False))
 """),
 ]
 
-nb = {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance": []}, "kernelspec": {"display_name": "Python 3", "name": "python3"},
-                                   "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 0}
-out = HERE / "stage2_colab.ipynb"
-out.write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-print(out)
+
+
+def write(cells, name):
+    nb = {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance": []}, "kernelspec": {"display_name": "Python 3", "name": "python3"},
+                                       "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 0}
+    out = HERE / name
+    out.write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(out)
+
+
+write(cells, "stage2_colab.ipynb")
+
+DECKS = (HERE.parent / "data" / "opponent_decks.json").read_text(encoding="utf-8")
+setup = cells[1:5]  # マシン確認・Drive・swb-core 取得・wheel
+all_cells = [
+    md("""
+# 段階2（全対面）：放置で 棋譜づくり → 学習 → 評価 まで回す
+
+**L4 GPU ランタイム**を選び、下の「設定」を必要なら変えてから、メニューの「ランタイム → すべてのセルを実行」を押すだけです。
+
+- 自分は常にネメシス40枚。相手は SV AiRENA のランキング上位から選んだ **7 クラス 21 デッキ**（ネメシスのミラーも含む）を順番に当てます。
+- 棋譜づくりは `GEN_HOURS` 時間で区切り、そのあと自動で学習・評価に進みます。
+- すべての結果とログは Drive の `MyDrive/swb/bc/` に保存されます。外出先でも Drive アプリで `bc/logs/` のログを開けば進み具合が見られます。
+- 途中で切れても「すべてのセルを実行」をもう一度押せば、作った棋譜・学習の途中から続きます。
+
+**注意**：Colab Pro はブラウザのタブを閉じたり PC がスリープしたりすると止まります。タブを開いたまま、PC のスリープを切ってから出かけてください。
+"""),
+    code("""
+# 設定（必要なら変えてから「すべてのセルを実行」）
+GEN_HOURS = 8          # 棋譜づくりに使う時間（切れて再実行しても通算）。過ぎたら学習に進む。増やせば追加で作る
+SHARDS = 1000          # 棋譜の上限シャード数（1 シャード = 100 局 ≒ 1 万局面）。普通は GEN_HOURS で先に止まる
+USE_MIRROR_DATA = True # これまでに作ったネメシスミラーの棋譜（bc/data）も学習に使う
+EPOCHS = 30
+HIDDEN, HIDDEN2 = 2048, 1024
+EVAL_PAIRS = 105       # 評価の対局数（先後入れ替えで 2 倍、21 デッキに 5 ペアずつ）
+"""),
+    *setup,
+    code("""
+# ログの置き場所（Drive）と、相手デッキ一覧の書き出し
+import time
+LOGS = f'{SWB}/bc/logs'; DATA_ALL = f'{SWB}/bc/data_all'
+os.makedirs(LOGS, exist_ok=True); os.makedirs(DATA_ALL, exist_ok=True)
+STAMP = time.strftime('%Y%m%d_%H%M')
+CKPT_RUN = f'{SWB}/bc/ckpt/all_h{HIDDEN}_e{EPOCHS}'
+print('ログ:', LOGS, ' 学習結果:', CKPT_RUN)
+"""),
+    code("%%writefile /content/opponent_decks.json\n" + DECKS),
+    embed("gen_bc.py"),
+    embed("train_bc.py"),
+    embed("eval_bc.py"),
+    md("## A. 棋譜づくり（全対面、`GEN_HOURS` 時間）"),
+    code("""
+!cd /content && python -B gen_bc.py --core /content/swb-core --out {DATA_ALL} --opponents /content/opponent_decks.json --shards {SHARDS} --max-minutes {GEN_HOURS * 60} --budget-file {DATA_ALL}/gen_budget.json 2>&1 | tee -a {LOGS}/gen_{STAMP}.log
+!echo "全対面のシャード数: $(ls {DATA_ALL} | grep -c '^shard_')"
+"""),
+    md("## B. 学習（L4）"),
+    code("""
+data = DATA_ALL + (f',{DATA}' if USE_MIRROR_DATA and glob.glob(f'{DATA}/shard_*.npz') else '')
+!cd /content && python -B train_bc.py --data {data} --ckpt {CKPT_RUN} --epochs {EPOCHS} --hidden {HIDDEN} --hidden2 {HIDDEN2} 2>&1 | tee -a {LOGS}/train_{STAMP}.log
+"""),
+    md("## C. 評価（全 21 デッキに対して、ランダムと探索 Bot）"),
+    code("""
+!cd /content && python -B eval_bc.py --core /content/swb-core --model {CKPT_RUN}/best.pt --games {EVAL_PAIRS} --opponents random,teacher:2:8 --decks /content/opponent_decks.json 2>&1 | tee /content/eval.json | tee -a {LOGS}/eval_{STAMP}.log
+"""),
+    code("""
+# 結果をまとめて Drive に保存し、表示（この出力を貼って返してください）
+import json, glob
+hist = [json.loads(l) for l in open(f'{CKPT_RUN}/history.jsonl')]
+t = open('/content/eval.json').read(); ev = json.loads(t[t.rindex('\\n{\\n') + 1:])
+summary = {'run': CKPT_RUN, 'shards_all': len(glob.glob(f'{DATA_ALL}/shard_*.npz')), 'shards_mirror': len(glob.glob(f'{DATA}/shard_*.npz')),
+           'best_val_acc': max(h['val_acc'] for h in hist), 'last_epoch': hist[-1],
+           'vs_random': ev['random']['win_rate'], 'vs_teacher': ev['teacher:2:8']['win_rate'],
+           'vs_teacher_by_class': {k: v['win_rate'] for k, v in ev['teacher:2:8']['by_class'].items()}}
+path = f"{SWB}/results/stage2_all_{STAMP}.json"
+json.dump({'summary': summary, 'eval': ev, 'history': hist}, open(path, 'w'), indent=2, ensure_ascii=False)
+print(path); print(json.dumps(summary, indent=1, ensure_ascii=False))
+"""),
+]
+write(all_cells, "stage2_all_colab.ipynb")
