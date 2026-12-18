@@ -149,10 +149,11 @@ def make_bot(spec: str, seed: int):
     return ProcessBot(spec)
 
 
-def play(bots: list, seed: int, max_steps: int) -> dict:
-    """bots[0] が seat 0（先攻）。勝者 seat・ターン数・手数を返す。"""
+def play(bots: list, seed: int, max_steps: int, decks=None) -> dict:
+    """bots[0] が seat 0（先攻）。decks は席ごとの (card_ids, class_id)（省略時はネメシスミラー）。"""
     ids = deck_ids()
-    g = sc.Game(ids, NEMESIS_CLASS, ids, NEMESIS_CLASS, seed)
+    decks = decks or [(ids, NEMESIS_CLASS), (ids, NEMESIS_CLASS)]
+    g = sc.Game(decks[0][0], decks[0][1], decks[1][0], decks[1][1], seed)
     g.reset(seed)
     steps = 0
     while steps < max_steps:
@@ -174,6 +175,7 @@ def main() -> None:
     ap.add_argument("--games", type=int, default=50, help="ペア数（先後入れ替えで2倍の局数）")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--max-steps", type=int, default=3000)
+    ap.add_argument("--decks", type=Path, help="bot-b に持たせるデッキ一覧（data/opponent_decks.json）。bot-a は常にネメシス")
     args = ap.parse_args()
 
     sc.load_bundle(str(args.core / "data" / "bundle.json"))
@@ -181,13 +183,24 @@ def main() -> None:
     wins_a = wins_b = other = 0
     a_first = a_second = 0
     turns = []
+    by_class: dict[str, list[int]] = {}
+    opp_decks = json.loads(args.decks.read_text(encoding="utf-8"))["decks"] if args.decks else None
     t0 = time.perf_counter()
     try:
         for i in range(args.games):
             seed = args.seed * 100_003 + i
             for a_seat in (0, 1):
                 bots = [a, b] if a_seat == 0 else [b, a]
-                r = play(bots, seed, args.max_steps)
+                decks = None
+                if opp_decks:
+                    d = opp_decks[i % len(opp_decks)]
+                    pair = [(deck_ids(), NEMESIS_CLASS), (d["card_ids"], d["class_id"])]
+                    decks = pair if a_seat == 0 else pair[::-1]
+                r = play(bots, seed, args.max_steps, decks)
+                if opp_decks:
+                    pc = by_class.setdefault(d.get("class_name", str(d["class_id"])), [0, 0])
+                    pc[0] += int(r["winner"] == a_seat)
+                    pc[1] += 1
                 turns.append(r["turns"])
                 if r["winner"] == a_seat:
                     wins_a += 1
@@ -214,6 +227,8 @@ def main() -> None:
         "mean_turns": sum(turns) / len(turns) if turns else None,
         "seconds": time.perf_counter() - t0,
     }
+    if by_class:
+        out["a_win_rate_by_class"] = {k: round(v[0] / v[1], 3) for k, v in by_class.items()}
     for name, bot in (("a", a), ("b", b)):
         if isinstance(bot, (ProcessBot, TeacherBot, PolicyBot)) and bot.latency:
             lat = sorted(bot.latency)
