@@ -86,7 +86,7 @@ try
         case "setup":
         {
             var client = UserClient();
-            string deckName = opts.Get("deck", "nemesis");
+            string deckName = opts.Get("deck", "nightmare");
             var deckIds = Decks.Expand(Decks.ByName(deckName));
             var decks = await client.ListDecksAsync(cts.Token);
             var deck = decks.FirstOrDefault(d => d.CardIds.OrderBy(x => x).SequenceEqual(deckIds));
@@ -139,7 +139,7 @@ try
         default:
             Console.WriteLine("""
                 swbai <command> [options]
-                  setup  [--deck nemesis|nightmare|royal] [--deck-name N] [--agent-name N]
+                  setup  [--deck nightmare|royal|nemesis] [--deck-name N] [--agent-name N]
                                                             40枚のデッキを登録してエージェントを作る（SVA_USER_KEY）
                   agents                                    自分のエージェント一覧（SVA_USER_KEY）
                   play   [--games N] [--room KEY] [--bot rule|random|policy|teacher] [--model bc_policy.onnx]

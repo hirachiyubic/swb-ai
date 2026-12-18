@@ -87,7 +87,7 @@ dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll play --games 1 --room <合言�
 
 ### デッキの選び方（setup --deck）
 
-`setup --deck nightmare`（または `royal`）で、AiRENA 上位の Nightmare-Champ / Royal-Champ と同じ40枚を登録してエージェントを作れます（既定は `nemesis`）。
+`setup --deck nightmare`（または `royal`）で、AiRENA 上位の Nightmare-Champ / Royal-Champ と同じ40枚を登録してエージェントを作れます（既定は `nightmare`、元のネメシスは `--deck nemesis`）。
 
 ```powershell
 dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll setup --deck nightmare --agent-name swbai-teacher-nm
