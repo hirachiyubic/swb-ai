@@ -1,0 +1,136 @@
+"""stage3_colab.ipynb を作る。スクリプト本体は埋め込むので、スクリプトを直したらこれを実行し直す。
+
+    python -B stage3/make_notebook.py
+"""
+import json
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+
+
+def md(text):
+    return {"cell_type": "markdown", "metadata": {}, "source": text.strip("\n").splitlines(keepends=True)}
+
+
+def code(text):
+    return {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": text.strip("\n").splitlines(keepends=True)}
+
+
+def embed(path: Path, name: str | None = None):
+    return code(f"%%writefile /content/{name or path.name}\n" + path.read_text(encoding="utf-8"))
+
+
+cells = [
+    md("""
+# 段階3：PPO 自己対戦 — BC の方策から始めて強くする
+
+**L4 GPU ランタイム**を選び、下の「設定」を必要なら変えてから「ランタイム → すべてのセルを実行」を押すだけです。
+
+- 段階2の BC の `best.pt` から始め、swb-core の自己対戦で PPO 学習します（Kaggle ポケカAIコンペ上位の設定に合わせています）。
+  - 報酬は勝ち負けだけ（+1 / −1）。相手は「今の自分」80%・「過去の自分」20%。相手デッキは SV AiRENA 上位 21 デッキ。
+- `TRAIN_MINUTES` 分たったら保存して止まり、そのあと探索 Bot（Teacher）との対戦で強さを測ります。
+- すべて Drive の `MyDrive/swb/ppo/<RUN>/` に保存されます。**切れても「すべてのセルを実行」をもう一度押せば続きから**学習します。
+- 進み具合は Drive の `ppo/logs/` のログで外出先からも見られます。
+
+**見るところ**：10 更新ごとの行の「局/秒」と、200 更新ごとの「定点評価」（BC・少し前の自分・ランダムへの勝率）。
+勝率が平らになっても、すぐには止めないでください（上位チームは長い停滞のあとに伸びています）。
+
+**注意**：Colab Pro はタブを閉じたり PC がスリープしたりすると止まります。タブを開いたまま出かけてください。
+"""),
+    code("""
+# 設定（必要なら変えてから「すべてのセルを実行」）
+RUN = 'nm_v1'            # 学習の名前。設定を大きく変えるときは名前を変える（別フォルダに保存）
+MY_DECK = 'Nightmare-Champ'  # 自分のデッキ（opponent_decks.json の agent 名か nemesis）
+TRAIN_MINUTES = 180      # 今回の学習時間。過ぎたら保存して評価に進む。同じ RUN で実行し直すと続きから
+ENVS = 4096              # 同時対戦数（1位と同じ）。GPU メモリが足りなければ 2048
+LEARN = 'both'           # 'both' = 自己対戦は両方の席を学習（いろいろなデッキを覚える） / 'mine' = 自分のデッキだけ（特化）
+BC_INIT = ''             # 空なら Drive の bc/ckpt から一番新しい best.pt を自動で使う
+EVAL_PAIRS = 105         # 最後の評価の対局数（先後入れ替えで 2 倍、21 デッキに 5 ペアずつ）
+"""),
+    code("""
+# 1. マシンの確認
+!nproc; free -g | head -2
+!nvidia-smi --query-gpu=name,memory.total --format=csv 2>/dev/null || echo "GPU なし（CPU ランタイム）"
+"""),
+    code("""
+# 2. Google Drive をつなぐ
+from google.colab import drive
+drive.mount('/content/drive')
+import os, glob, time
+SWB = '/content/drive/MyDrive/swb'
+RUN_DIR, LOGS = f'{SWB}/ppo/{RUN}', f'{SWB}/ppo/logs'
+for d in (f'{SWB}/wheels', f'{SWB}/results', RUN_DIR, LOGS):
+    os.makedirs(d, exist_ok=True)
+STAMP = time.strftime('%Y%m%d_%H%M')
+"""),
+    code("""
+# 3. swb-core を固定コミットで取得（2.1.0-rc.3、段階0〜2と同じ）
+COMMIT = 'f6b67e82b28889f0355bb3f59b647ba340b7bbc5'
+!rm -rf /content/swb-core && git clone -q https://github.com/SZBAI/swb-core /content/swb-core
+!cd /content/swb-core && git checkout -q {COMMIT} && git log -1 --format='%H %ad'
+"""),
+    code("""
+# 4. Drive に保存した wheel を入れる（無ければビルドして保存、数分）
+whl = sorted(glob.glob(f'{SWB}/wheels/swb_core-2.1.0rc3-*.whl'))
+if not whl:
+    !curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -q
+    os.environ['PATH'] = os.path.expanduser('~/.cargo/bin') + ':' + os.environ['PATH']
+    !pip -q install 'maturin>=1.5,<2'
+    !cd /content/swb-core && maturin build --release -o {SWB}/wheels
+    whl = sorted(glob.glob(f'{SWB}/wheels/swb_core-2.1.0rc3-*.whl'))
+!pip -q install --force-reinstall --no-deps {whl[-1]}
+!pip -q install onnx onnxruntime
+import swb_core; print('swb_core OK')
+"""),
+    code("""
+# 5. 開始点（BC の best.pt）を決める
+if not BC_INIT:
+    cands = sorted(glob.glob(f'{SWB}/bc/ckpt/*/best.pt'), key=os.path.getmtime)
+    BC_INIT = cands[-1] if cands else ''
+resume = os.path.exists(f'{RUN_DIR}/last.pt')
+if resume:
+    print('続きから再開します:', RUN_DIR)
+elif BC_INIT:
+    print('BC から始めます:', BC_INIT)
+else:
+    raise SystemExit('bc/ckpt に best.pt がありません。先に段階2（stage2_all_colab.ipynb）を回してください')
+"""),
+    md("## スクリプト（実行するとファイルに書き出されるだけです）"),
+    code("%%writefile /content/opponent_decks.json\n" + (ROOT / "data" / "opponent_decks.json").read_text(encoding="utf-8")),
+    embed(ROOT / "stage2" / "train_bc.py"),
+    embed(HERE / "train_ppo.py"),
+    embed(HERE / "eval_ppo.py"),
+    md("## A. PPO 学習（`TRAIN_MINUTES` 分）"),
+    code("""
+!cd /content && python -B train_ppo.py --core /content/swb-core --init "{BC_INIT}" --ckpt {RUN_DIR} --decks /content/opponent_decks.json --my-deck {MY_DECK} --envs {ENVS} --learn {LEARN} --max-minutes {TRAIN_MINUTES} 2>&1 | grep --line-buffered -v Warning | tee -a {LOGS}/{RUN}_train_{STAMP}.log
+"""),
+    md("## B. 評価（探索 Bot とランダムに、21 デッキ・先後入れ替え。PPO 最新・PPO 最高・開始時の BC を同じ対局で比べる）"),
+    code("""
+models = ','.join(f'{RUN_DIR}/{m}' for m in ('policy_latest.pt', 'policy_best.pt', 'anchor.pt') if os.path.exists(f'{RUN_DIR}/{m}'))
+!cd /content && python -B eval_ppo.py --core /content/swb-core --model {models} --my-deck {MY_DECK} --decks /content/opponent_decks.json --pairs {EVAL_PAIRS} --opponents teacher:2:8,random --out /content/eval.json 2>&1 | tee -a {LOGS}/{RUN}_eval_{STAMP}.log
+"""),
+    code("""
+# 結果をまとめて Drive に保存し、表示（この出力を貼って返してください）
+import json
+hist = [json.loads(l) for l in open(f'{RUN_DIR}/history.jsonl')]
+evals = [json.loads(l) for l in open(f'{RUN_DIR}/eval.jsonl')] if os.path.exists(f'{RUN_DIR}/eval.jsonl') else []
+ev = json.load(open('/content/eval.json'))
+name = {'policy_latest.pt': 'ppo_latest', 'policy_best.pt': 'ppo_best', 'anchor.pt': 'bc'}
+summary = {'run': RUN, 'updates': hist[-1]['update'], 'games': hist[-1]['games'], 'samples': hist[-1]['samples'],
+           'last': {k: round(hist[-1][k], 4) for k in ('ent', 'kl', 'clipfrac', 'explained_var')},
+           'checkpoints': [{'update': e['update'], 'vs_bc': e['vs_bc']['win_rate'], 'vs_past': e.get('vs_past', {}).get('win_rate'),
+                            'vs_random': e['vs_random']['win_rate']} for e in evals[-8:]],
+           'vs_teacher': {name[os.path.basename(m)]: r['teacher:2:8']['win_rate'] for m, r in ev['models'].items()},
+           'vs_random': {name[os.path.basename(m)]: r['random']['win_rate'] for m, r in ev['models'].items()}}
+path = f"{SWB}/results/stage3_{RUN}_{STAMP}.json"
+json.dump({'summary': summary, 'eval': ev, 'evals': evals}, open(path, 'w'), indent=2, ensure_ascii=False)
+print(path); print(json.dumps(summary, indent=1, ensure_ascii=False))
+"""),
+]
+
+nb = {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance": []}, "kernelspec": {"display_name": "Python 3", "name": "python3"},
+                                   "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 0}
+out = HERE / "stage3_colab.ipynb"
+out.write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+print(out)
