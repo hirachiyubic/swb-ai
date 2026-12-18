@@ -85,6 +85,23 @@ dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll play --games 1 --room <合言�
 `--worlds 6 --beam 24` では 210局 **92.9%**（先攻 97勝・後攻 98勝、エルフ 100%、ロイヤル・ドラゴン 87%）、1手の中央値 0.16秒、最大 6秒。
 同じ探索に相手の手札まで見せた場合（swb-core 上で直接）は 2/8 で 91.4% なので、AiRENA の盤面からの組み立てによる損はほぼありません。
 
+### デッキの選び方（setup --deck）
+
+`setup --deck nightmare`（または `royal`）で、AiRENA 上位の Nightmare-Champ / Royal-Champ と同じ40枚を登録してエージェントを作れます（既定は `nemesis`）。
+
+```powershell
+dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll setup --deck nightmare --agent-name swbai-teacher-nm
+```
+
+探索 Bot 同士（2/8）で、こちらのデッキだけを替えて21デッキの探索 Bot と 210局ずつ戦わせた結果は、ネメシス 41%（2シード 420局）、ナイトメア **69.0%**、ロイヤル **68.1%** でした。
+ネメシス（Nemesis-Champ と同じ40枚）は融合など手順の複雑なカードが多く、探索 Bot が使いこなせていないとみられます。
+C# 経由（`arena_sim.py --deck-a`）でルールBotと戦わせると、ナイトメア 168局で 166勝（98.8%）、ロイヤル 84局で全勝でした。
+
+### 評価の重み（--weights）
+
+`--weights hand_power=0.15,hand_card=1.3` のように、探索の評価関数の重みを変えられます（名前は swb-core の `Weights`。`none` で swb-core の既定値）。
+手札を重く見る設定は探索 Bot 同士で基準比 +4pt 前後でしたが、ぶれと見分けきれていないので、既定ではまだ変えていません。
+
 ## BC 方策で動かす（段階2のモデル）
 
 段階2で学習した `bc_policy.onnx` を、ONNX のまま C# から読んで手を選びます（ONNX Runtime）。

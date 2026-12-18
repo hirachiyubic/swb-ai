@@ -17,10 +17,17 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     private readonly RuleBot _fallback;
     private readonly Action<string> _log;
 
-    public ArenaTeacherBot(CardDb cards, int worlds = 2, int beam = 8, ulong seed = 0, Action<string>? log = null)
+    /// <summary>探索 Bot 同士の対戦で選んだ評価関数の重み（--weights を指定しないときに使う）。</summary>
+    public static readonly IReadOnlyDictionary<string, float> TunedWeights = new Dictionary<string, float>
+    {
+    };
+
+    public ArenaTeacherBot(CardDb cards, int worlds = 2, int beam = 8, ulong seed = 0, Action<string>? log = null,
+        IReadOnlyDictionary<string, float>? weights = null)
     {
         _cards = cards;
         _teacher = new SwbNative.Teacher(worlds, beam, seed);
+        foreach (var (k, v) in weights ?? TunedWeights) _teacher.SetParam(k, v);
         _fallback = new RuleBot(cards);
         _log = log ?? (_ => { });
         Name = $"teacher:{worlds}:{beam}";

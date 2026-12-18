@@ -30,7 +30,24 @@ IBot MakeTeacher()
     SwbNative.EnsureLoaded();
     bool quiet = opts.Command == "stdio" && !opts.Has("verbose");
     Action<string>? log = quiet ? null : msg => Console.Error.WriteLine(msg);
-    return new ArenaTeacherBot(cards, opts.Int("worlds") ?? 2, opts.Int("beam") ?? 8, (ulong)(opts.Int("seed") ?? 0), log);
+    return new ArenaTeacherBot(cards, opts.Int("worlds") ?? 2, opts.Int("beam") ?? 8, (ulong)(opts.Int("seed") ?? 0), log,
+        ParseWeights(opts.GetOrNull("weights")));
+}
+
+// --weights hand_power=0.15,hand_card=1.3（none で swb-core の既定値、省略で調整済みの値）
+static IReadOnlyDictionary<string, float>? ParseWeights(string? s)
+{
+    if (s is null) return null;
+    var d = new Dictionary<string, float>();
+    if (s == "none") return d;
+    foreach (var kv in s.Split(',', StringSplitOptions.RemoveEmptyEntries))
+    {
+        var p = kv.Split('=');
+        if (p.Length != 2 || !float.TryParse(p[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v))
+            throw new ArgumentException($"--weights は 名前=値 をカンマ区切りで（{kv}）");
+        d[p[0].Trim()] = v;
+    }
+    return d;
 }
 
 // BC 方策（--model に bc_policy.onnx、または環境変数 SWB_MODEL）。swb_ffi と data/swb_bundle.json も要る
@@ -69,12 +86,13 @@ try
         case "setup":
         {
             var client = UserClient();
-            var deckIds = Decks.Expand(Decks.Nemesis);
+            string deckName = opts.Get("deck", "nemesis");
+            var deckIds = Decks.Expand(Decks.ByName(deckName));
             var decks = await client.ListDecksAsync(cts.Token);
             var deck = decks.FirstOrDefault(d => d.CardIds.OrderBy(x => x).SequenceEqual(deckIds));
             if (deck is null)
             {
-                deck = await client.SaveDeckAsync(new SaveDeckRequest { Name = opts.Get("deck-name", "Nemesis-40"), CardIds = deckIds }, cts.Token);
+                deck = await client.SaveDeckAsync(new SaveDeckRequest { Name = opts.Get("deck-name", $"{char.ToUpperInvariant(deckName[0])}{deckName[1..]}-40"), CardIds = deckIds }, cts.Token);
                 Console.WriteLine($"デッキを登録しました: {deck.Name} ({deck.CardClass}) id={deck.Id}");
             }
             else Console.WriteLine($"登録済みのデッキを使います: {deck.Name} id={deck.Id}");
@@ -121,9 +139,11 @@ try
         default:
             Console.WriteLine("""
                 swbai <command> [options]
-                  setup  [--deck-name N] [--agent-name N]   ネメシス40枚を登録してエージェントを作る（SVA_USER_KEY）
+                  setup  [--deck nemesis|nightmare|royal] [--deck-name N] [--agent-name N]
+                                                            40枚のデッキを登録してエージェントを作る（SVA_USER_KEY）
                   agents                                    自分のエージェント一覧（SVA_USER_KEY）
                   play   [--games N] [--room KEY] [--bot rule|random|policy|teacher] [--model bc_policy.onnx]
+                         [--worlds 2 --beam 8 --weights hand_power=0.15,...]   teacher の強さと評価の重み
                                                             SV AiRENA で対局（SVA_API_KEY）
                   selfplay [--games N] [--agents 1,2] [--bot-a rule] [--bot-b rule] [--room KEY] [--log-dir results]
                                                             自分のエージェント2体をルームマッチで連続対戦（SVA_USER_KEY）

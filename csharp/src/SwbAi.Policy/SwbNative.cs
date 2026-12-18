@@ -84,6 +84,9 @@ public static partial class SwbNative
     [LibraryImport(Lib)]
     private static partial int swb_teacher_act(IntPtr t, IntPtr env);
 
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int swb_teacher_set_param(IntPtr t, string name, float value);
+
     public static string Version => Marshal.PtrToStringUTF8(swb_version()) ?? "";
 
     /// <summary>swb-core のルールデータ（data/swb_bundle.json）を読む。プロセスで1回だけ実際に読む。</summary>
@@ -190,6 +193,13 @@ public static partial class SwbNative
             lock (Gate)
                 fixed (long* p = ids)
                     if (swb_teacher_set_pool(_h, classId, p, ids.Length) != 0) throw new SwbNativeException(TakeError());
+        }
+
+        /// <summary>評価関数の重み（hand_card、hand_power など）や reply_weight を変える。</summary>
+        public void SetParam(string name, float value)
+        {
+            lock (Gate)
+                if (swb_teacher_set_param(_h, name, value) != 0) throw new SwbNativeException(TakeError());
         }
 
         /// <summary>局面 env で選ぶ行動番号（局面は進めない）。</summary>

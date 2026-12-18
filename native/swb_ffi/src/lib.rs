@@ -300,6 +300,36 @@ pub unsafe extern "C" fn swb_teacher_set_pool(t: *mut TeacherHandle, class_id: i
     })
 }
 
+/// 評価関数の重みや探索の設定を名前で変える（Python の Teacher.set_heuristic / reply_weight と同じ意味）。成功で 0、未知の名前で -1。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *const c_char, value: f32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let name = read_str(name)?;
+        if !value.is_finite() {
+            return Err(format!("{name} must be finite"));
+        }
+        let w = &mut t.ev.w;
+        match name {
+            "hand_card" => w.hand_card = value,
+            "hand_power" => w.hand_power = value,
+            "hand_power_cap" => w.hand_power_cap = value,
+            "evo_point" => w.evo_point = value,
+            "super_evo_point" => w.super_evo_point = value,
+            "ephemeral" => w.ephemeral = value,
+            "threat" => w.threat = value,
+            "leader" => w.leader = value,
+            "unit_attack" => w.unit_attack = value,
+            "unit_health" => w.unit_health = value,
+            "amulet" => w.amulet = value,
+            "reply_weight" => t.cfg.reply_weight = value.clamp(0.0, 1.0),
+            other => return Err(format!("unknown param {other}")),
+        }
+        t.lines.invalidate();
+        Ok(0)
+    })
+}
+
 /// 探索して手を選ぶ。戻り値は行動番号（0..112）、失敗で -1。局面は進めない。
 #[no_mangle]
 pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -> i32 {

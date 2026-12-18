@@ -175,7 +175,8 @@ def main() -> None:
     ap.add_argument("--games", type=int, default=50, help="ペア数（先後入れ替えで2倍の局数）")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--max-steps", type=int, default=3000)
-    ap.add_argument("--decks", type=Path, help="bot-b に持たせるデッキ一覧（data/opponent_decks.json）。bot-a は常にネメシス")
+    ap.add_argument("--decks", type=Path, help="bot-b に持たせるデッキ一覧（data/opponent_decks.json）。bot-a は既定でネメシス")
+    ap.add_argument("--deck-a", type=int, help="bot-a に --decks の何番目のデッキを持たせるか（省略でネメシス）")
     args = ap.parse_args()
 
     sc.load_bundle(str(args.core / "data" / "bundle.json"))
@@ -194,7 +195,10 @@ def main() -> None:
                 decks = None
                 if opp_decks:
                     d = opp_decks[i % len(opp_decks)]
-                    pair = [(deck_ids(), NEMESIS_CLASS), (d["card_ids"], d["class_id"])]
+                    mine = (deck_ids(), NEMESIS_CLASS)
+                    if args.deck_a is not None:
+                        mine = (opp_decks[args.deck_a]["card_ids"], opp_decks[args.deck_a]["class_id"])
+                    pair = [mine, (d["card_ids"], d["class_id"])]
                     decks = pair if a_seat == 0 else pair[::-1]
                 r = play(bots, seed, args.max_steps, decks)
                 if opp_decks:
