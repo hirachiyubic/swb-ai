@@ -1,6 +1,7 @@
 using SwbAi.Arena;
 using SwbAi.Cli;
 using SwbAi.Core;
+using SwbAi.Policy;
 
 // 使い方は README（csharp/README.md）を参照。API キーは環境変数で渡す。
 //   SVA_USER_KEY   共通キー sva_user_...（setup / agents）
@@ -18,8 +19,21 @@ IBot MakeBot(string? name = null) => (name ?? opts.Get("bot", "rule")) switch
 {
     "random" => new RandomBot(opts.Int("seed")),
     "rule" => new RuleBot(cards),
-    var other => throw new ArgumentException($"--bot は rule か random です（{other}）"),
+    "policy" => MakePolicy(),
+    var other => throw new ArgumentException($"--bot は rule / random / policy のどれかです（{other}）"),
 };
+
+// BC 方策（--model に bc_policy.onnx、または環境変数 SWB_MODEL）。swb_ffi と data/swb_bundle.json も要る
+IBot MakePolicy()
+{
+    string path = opts.GetOrNull("model") ?? Environment.GetEnvironmentVariable("SWB_MODEL")
+        ?? throw new ArgumentException("--bot policy には --model <bc_policy.onnx のパス> が必要です");
+    SwbNative.EnsureLoaded();
+    bool quiet = opts.Command == "stdio" && !opts.Has("verbose");
+    Action<string>? log = quiet ? null : msg => Console.Error.WriteLine(msg);
+    if (!quiet) Console.Error.WriteLine($"方策を読み込みました: {path}（{SwbNative.Version}）");
+    return new ArenaPolicyBot(new PolicyModel(path), cards, log);
+}
 
 ArenaClient UserClientFor(int? agentIndex) =>
     new(new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) }, UserKey(), agentIndex);
@@ -39,7 +53,7 @@ try
     switch (opts.Command)
     {
         case "stdio":
-            StdioBot.Run(MakeBot(), Console.In, Console.Out, opts.Has("verbose") ? Console.Error : null);
+            StdioBot.Run(MakeBot(), Console.In, Console.Out, opts.Has("verbose") ? Console.Error : null, cards);
             return 0;
 
         case "setup":
@@ -99,10 +113,11 @@ try
                 swbai <command> [options]
                   setup  [--deck-name N] [--agent-name N]   ネメシス40枚を登録してエージェントを作る（SVA_USER_KEY）
                   agents                                    自分のエージェント一覧（SVA_USER_KEY）
-                  play   [--games N] [--room KEY] [--bot rule|random]   SV AiRENA で対局（SVA_API_KEY）
+                  play   [--games N] [--room KEY] [--bot rule|random|policy] [--model bc_policy.onnx]
+                                                            SV AiRENA で対局（SVA_API_KEY）
                   selfplay [--games N] [--agents 1,2] [--bot-a rule] [--bot-b rule] [--room KEY] [--log-dir results]
                                                             自分のエージェント2体をルームマッチで連続対戦（SVA_USER_KEY）
-                  stdio  [--bot rule|random] [--verbose]    selfplay/harness.py 用の標準入出力 Bot
+                  stdio  [--bot rule|random|policy] [--model M] [--verbose]   selfplay/harness.py 用の標準入出力 Bot
                 """);
             return opts.Command is null or "help" ? 0 : 2;
     }
@@ -117,6 +132,12 @@ catch (ArgumentException e)
 {
     Console.Error.WriteLine($"設定エラー: {e.Message}");
     return 2;
+}
+catch (Exception e) when (e is DllNotFoundException or FileNotFoundException or SwbNativeException)
+{
+    Console.Error.WriteLine($"方策の準備に失敗しました: {e.Message}");
+    Console.Error.WriteLine("swb_ffi.dll（Windows）/ libswb_ffi.so を実行ファイルの隣か native/ に置き、data/swb_bundle.json があるか確認してください");
+    return 1;
 }
 catch (HttpRequestException e)
 {

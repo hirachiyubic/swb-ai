@@ -112,7 +112,10 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
         {
             var pool = all.Where(c => !banned.Contains(c)).ToList();
             if (pool.Count == 0) return state;
-            var pick = pool[Math.Clamp(bot.Choose(view, pool.Select(p => p.Candidate).ToList()), 0, pool.Count - 1)];
+            int chosen = bot is IArenaBot ab
+                ? ab.ChooseArena(state, view, pool)
+                : bot.Choose(view, pool.Select(p => p.Candidate).ToList());
+            var pick = pool[Math.Clamp(chosen, 0, pool.Count - 1)];
 
             int firstPick = 0;
             if (pick.Source.ActionType == "move" && pick.Source.Choices is { Count: > 1 } ch)

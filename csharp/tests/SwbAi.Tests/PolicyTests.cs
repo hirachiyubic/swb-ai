@@ -1,0 +1,107 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SwbAi.Arena;
+using SwbAi.Core;
+using SwbAi.Policy;
+
+namespace SwbAi.Tests;
+
+public class PolicyTests
+{
+    private static readonly CardDb Cards = CardDb.LoadDefault();
+
+    private static GameStateResponse State(string name) =>
+        JsonSerializer.Deserialize<GameStateResponse>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", name)), ArenaJson.Options)!;
+
+    /// <summary>ネイティブライブラリ（native/bin の swb_ffi）が使える環境か。無ければネイティブを使うテストは中身を飛ばす。</summary>
+    private static bool NativeAvailable()
+    {
+        try { SwbNative.EnsureLoaded(); return true; }
+        catch (DllNotFoundException) { return false; }
+    }
+
+    [Fact]
+    public void LiveSpec_MapsSidesHandAndBoard()
+    {
+        var s = State("arena_state_main.json");
+        var spec = LiveSpecBuilder.BuildNode(s, Cards);
+        var me = spec["me"]!;
+        var opp = spec["opp"]!;
+        Assert.Equal(1, (int)spec["first"]!);                      // yourSeat=1（後攻）
+        Assert.Equal(3, me["hand"]!.AsArray().Count);
+        Assert.Empty(opp["hand"]!.AsArray());
+        Assert.Equal(4, (int)opp["hand_hidden"]!);
+        Assert.Equal(7, (int)me["class_id"]!);                     // ネメシス
+        // 手札コストは基本コスト + costModifier（11071110 は 2 - 1 = 1）
+        Assert.Equal(1, (int)me["hand_info"]![2]!["cost"]!);
+        var unit = opp["board"]![0]!;
+        Assert.Equal("unit", (string)unit["kind"]!);
+        Assert.Equal(1, (int)unit["hp"]!);
+    }
+
+    [Fact]
+    public void LiveSpec_PlayHistoryFollowsActionHistory()
+    {
+        var s = State("arena_state_sim.json");
+        var spec = LiveSpecBuilder.BuildNode(s, Cards);
+        int mySeat = s.YourSeat;
+        var plays = s.ActionHistory!.Where(e => e.Seat == mySeat && e.MoveKind is "Play" or "PlayEnhanced" or "PlayAsAmulet" or "PlayAsAccelerate")
+            .Select(e => e.Card!.CardId).ToList();
+        var played = spec["me"]!["played"]!.AsArray().Select(x => (int)x!).ToList();
+        Assert.Equal(plays, played);
+        var hist = spec["me"]!["public_history"]!;
+        Assert.Equal(played, hist["cards"]!.AsArray().Select(x => (int)x!["card"]!).ToList());
+        Assert.Equal(spec["me"]!["entered"]!.AsArray().Count, hist["entries"]!.AsArray().Count);
+        // 履歴のターンは現在のターンを超えない
+        int turn = (int)spec["turn"]!;
+        Assert.All(hist["cards"]!.AsArray(), e => Assert.True((int)e!["turn"]! <= turn));
+    }
+
+    [Fact]
+    public void IndexOf_MatchesKindsAndSlots()
+    {
+        var pool = new List<Candidate>
+        {
+            new(ActKind.EndTurn),
+            new(ActKind.Play, 2, CardId: 10),
+            new(ActKind.AttackFollower, 0, 1),
+            new(ActKind.AttackLeader, 0),
+        };
+        Assert.Equal(1, ArenaPolicyBot.IndexOf(pool, new Candidate(ActKind.Play, 2)));
+        Assert.Equal(2, ArenaPolicyBot.IndexOf(pool, new Candidate(ActKind.AttackFollower, 0, 1)));
+        Assert.Equal(-1, ArenaPolicyBot.IndexOf(pool, new Candidate(ActKind.AttackFollower, 0, 0)));
+        Assert.Equal(3, ArenaPolicyBot.IndexOf(pool, new Candidate(ActKind.AttackLeader, 0)));
+        Assert.Equal(0, ArenaPolicyBot.IndexOf(pool, new Candidate(ActKind.EndTurn)));
+        Assert.Equal(-1, ArenaPolicyBot.IndexOf(pool, new Candidate(ActKind.ExtraPp)));
+    }
+
+    [Theory]
+    [InlineData("arena_state_sim.json")]
+    [InlineData("arena_state_main.json")]
+    public void Native_BuildsPositionWhoseMovesMatchArena(string fixture)
+    {
+        if (!NativeAvailable()) return;
+        var s = State(fixture);
+        var spec = LiveSpecBuilder.Build(s, Cards);
+        var ev = SwbNative.LiveEval(spec);
+        Assert.Equal(SwbNative.ObsSize, ev.Obs.Length);
+        Assert.NotEmpty(ev.Actions);
+        using var doc = JsonDocument.Parse(spec);
+        var native = ev.Actions.Select(a => SwbCoreAdapter.ToCandidate(a.Desc, doc.RootElement)).ToList();
+        var view = ArenaAdapter.ToView(s, Cards);
+        var arena = ArenaAdapter.ToCandidates(s, view, Cards).Select(c => c.Candidate).ToList();
+        // AiRENA の手（エクストラPP を除く）は、どれも swb-core 側に対応する手がある
+        foreach (var a in arena)
+            Assert.True(ArenaPolicyBot.IndexOf(native, a) >= 0, $"swb-core 側に {a} がありません");
+    }
+
+    [Fact]
+    public void Native_ObservationMatchesSwbCoreForItsOwnLiveView()
+    {
+        if (!NativeAvailable()) return;
+        // swb-core の live_view（fixtures/swbcore_main.json）をそのまま渡すと、局面が作れて合法手が出る
+        var msg = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "swbcore_main.json")))!;
+        var ev = SwbNative.LiveEval(msg["view"]!.ToJsonString());
+        Assert.Equal(msg["options"]!.AsArray().Count, ev.Actions.Count);
+    }
+}

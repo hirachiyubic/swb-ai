@@ -43,6 +43,22 @@ public sealed class GameStateResponse
     public BattleState Battle { get; set; } = new();
     public List<LegalAction> LegalActions { get; set; } = [];
     public int? RulesVersion { get; set; }
+    public List<ActionHistoryEntry>? ActionHistory { get; set; }
+}
+
+/// <summary>公開行動履歴の1件（2026-12-14 追加）。</summary>
+public sealed class ActionHistoryEntry
+{
+    public int Seq { get; set; }
+    public int TotalTurns { get; set; }
+    public int PlayerTurnCount { get; set; }
+    public int Seat { get; set; }
+    public string ActionType { get; set; } = "";
+    public string? MoveKind { get; set; }
+    public CardRef? Card { get; set; }
+    public CardRef? TargetCard { get; set; }
+    public List<CardRef>? FuseMaterials { get; set; }
+    public string? Description { get; set; }
 }
 
 public sealed class BattleState
@@ -73,12 +89,52 @@ public sealed class PlayerState
     public int Ep { get; set; }
     public int Sep { get; set; }
     public bool EvolvedThisTurn { get; set; }
+    public bool ExtraPpEarlyUsed { get; set; }
+    public bool ExtraPpLateUsed { get; set; }
+    public bool ExtraPpUsedThisTurn { get; set; }
+    public bool ExtraPpSpentThisTurn { get; set; }
+    public bool AttackedLeaderThisTurn { get; set; }
+    public bool AttackedLeaderPrevTurn { get; set; }
+    public int Combo { get; set; }
+    public int Rally { get; set; }
     public int HandCount { get; set; }
     public int DeckCount { get; set; }
     public int GraveyardCount { get; set; }
+    public int BanishedCount { get; set; }
+    public int DestroyedCountAtTurnStart { get; set; }
     public List<CardRef> InitialDeck { get; set; } = [];
+    public List<CardRef> DestroyedFollowers { get; set; } = [];
+    public List<CardRef> PublicSpent { get; set; } = [];
     public List<BoardCard> Board { get; set; } = [];
+    public List<CrestDto> Crests { get; set; } = [];
     public List<HandCardDto>? Hand { get; set; }
+    public List<DeckEntryDto>? Deck { get; set; }
+    public List<PublicHandCardDto>? PublicHand { get; set; }
+}
+
+public sealed class CrestDto
+{
+    public string Definition { get; set; } = "";
+    public int? Countdown { get; set; }
+    public int Stage { get; set; }
+    public int Faith { get; set; }
+    public bool UsedThisTurn { get; set; }
+}
+
+public sealed class DeckEntryDto
+{
+    public CardRef Card { get; set; } = new();
+    public int AtkOffset { get; set; }
+    public int DefOffset { get; set; }
+    public int CostMod { get; set; }
+    public int Boosts { get; set; }
+}
+
+public sealed class PublicHandCardDto
+{
+    public CardRef Card { get; set; } = new();
+    public int AtkMod { get; set; }
+    public int CostDiscount { get; set; }
 }
 
 /// <summary>follower と amulet を1つのクラスで受ける（type で区別）。</summary>
@@ -97,6 +153,10 @@ public sealed class BoardCard
     public bool CantAttack { get; set; }
     public int Keywords { get; set; }
     public int? Countdown { get; set; }
+    public int StackCount { get; set; }
+    public bool ActedThisTurn { get; set; }
+    public bool AbilitiesLost { get; set; }
+    public bool LastWordLost { get; set; }
 }
 
 public sealed class HandCardDto
@@ -105,6 +165,9 @@ public sealed class HandCardDto
     public int Boosts { get; set; }
     public int CostModifier { get; set; }
     public int TempCostDelta { get; set; }
+    public int AtkMod { get; set; }
+    public int DefMod { get; set; }
+    public int KwMod { get; set; }
 }
 
 public sealed class LegalAction

@@ -1,0 +1,21 @@
+[package]
+name = "swb_ffi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "C ABI wrapper around swb-core for the C# bot: builds a public position from LiveSpec JSON and returns the V4 observation, the legal mask and action descriptions."
+publish = false
+
+[lib]
+name = "swb_ffi"
+crate-type = ["cdylib"]
+
+[dependencies]
+swb-core = { git = "https://github.com/SZBAI/swb-core.git", rev = "f6b67e82b28889f0355bb3f59b647ba340b7bbc5" }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"

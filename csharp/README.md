@@ -72,6 +72,44 @@ dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll selfplay --games 10 --bot-b ra
 - `409`（seq 不一致・手番外など）は state を取り直してやり直す。5xx と通信エラーは指数バックオフで4回まで再試行
 - マリガンが「位置の一覧」1件だけで返る場合は、その部分集合をすべて候補にして Bot に選ばせる
 
+## BC 方策で動かす（段階2のモデル）
+
+段階2で学習した `bc_policy.onnx` を、ONNX のまま C# から読んで手を選びます（ONNX Runtime）。
+
+```powershell
+cd csharp
+dotnet build -c Release src\SwbAi.Cli
+$env:SVA_API_KEY = "sva_key_..."
+dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll play --games 1 --room <合言葉> --bot policy --model C:\path\to\bc_policy.onnx
+# selfplay でも --bot-a policy --model ... が使える
+```
+
+仕組み:
+1. AiRENA の state を swb-core の公開局面 JSON（LiveSpec）に組み立てる（`SwbAi.Arena/LiveSpecBuilder.cs`）
+2. `swb_ffi`（swb-core を C# から呼ぶネイティブライブラリ、`native/swb_ffi`）で局面に戻し、モデルの入力（V4 観測 1792 バイト）と合法手を作る
+3. ONNX のロジットが高い順に、AiRENA の合法手と対応が取れる最初の手を送る
+
+マリガンと効果の対象選びは RuleBot が担当します。局面を組み立てられなかった手も RuleBot に任せ、ログに理由が出ます。
+
+必要なファイルはビルド時に出力フォルダへ自動でコピーされます。
+- `native/bin/win-x64/swb_ffi.dll`（Windows 用。Linux 用は `native/bin/linux-x64/libswb_ffi.so`）
+- `data/swb_bundle.json`（swb-core 2.1.0-rc.3 のルールデータ、MIT）
+
+別の場所の DLL を使うときは環境変数 `SWB_FFI` にフルパスを入れます。
+
+### シミュレータでの確認（2026-12-18）
+
+`selfplay/arena_sim.py` は swb-core の対局を AiRENA 形式の state に直して C# に渡し、実接続と同じ経路を通します。相手は RuleBot（21デッキ）、840局です。
+
+| 構成 | 対 RuleBot 勝率 |
+| --- | --- |
+| 同じモデルを swb-core 上で直接（参考） | 68.7% |
+| 上の構成でマリガンと対象選びを RuleBot に任せた場合 | 63.1% |
+| AiRENA 経路（今回の C# Bot） | 50.8% |
+| RuleBot を AiRENA 経路で（経路の確認用） | 24.8%（直接 22.4%） |
+
+AiRENA 経路では 840 局すべてで局面を組み立てられ、エラーはありませんでした。勝率が下がるのは、AiRENA が返さない情報（墓場の中身、効果で手札に加わったカードや召喚の履歴、紋章など）を省いているのと、対象選びが RuleBot だからです。
+
 ## swb-core で評価する
 
 ```bash

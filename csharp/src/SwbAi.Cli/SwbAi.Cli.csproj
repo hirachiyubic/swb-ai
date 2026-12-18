@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="../SwbAi.Core/SwbAi.Core.csproj" />
     <ProjectReference Include="../SwbAi.Arena/SwbAi.Arena.csproj" />
+    <ProjectReference Include="../SwbAi.Policy/SwbAi.Policy.csproj" />
   </ItemGroup>
 </Project>
