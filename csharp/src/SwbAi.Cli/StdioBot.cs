@@ -45,6 +45,8 @@ public static class StdioBot
                 case "shutdown":
                     if (bot is SwbAi.Policy.ArenaPolicyBot pb)
                         Console.Error.WriteLine($"方策で選んだ手 {pb.PolicyMoves} / RuleBot に任せた手 {pb.FallbackMoves} / 履歴なしで組み立てた局面 {pb.ReducedSpecMoves}");
+                    if (bot is SwbAi.Policy.ArenaTeacherBot tb)
+                        Console.Error.WriteLine($"探索で選んだ手 {tb.SearchMoves} / RuleBot に任せた手 {tb.FallbackMoves}");
                     return;
             }
         }
@@ -71,6 +73,7 @@ public static class StdioBot
         debug?.WriteLine($"turn={view.Turn} pick={pick.Candidate}");
         var res = new JsonObject { ["index"] = state.LegalActions.IndexOf(pick.Source) };
         if (pick.ReturnIndices is { } r) res["return_indices"] = new JsonArray([.. r.Select(x => (JsonNode?)JsonValue.Create(x))]);
+        if (bot is IArenaBot { PlannedChoices: { Count: > 0 } pc }) res["choices"] = new JsonArray([.. pc.Select(x => (JsonNode?)JsonValue.Create(x))]);
         return res;
     }
 }

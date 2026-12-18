@@ -118,7 +118,12 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
             var pick = pool[Math.Clamp(chosen, 0, pool.Count - 1)];
 
             int firstPick = 0;
-            if (pick.Source.ActionType == "move" && pick.Source.Choices is { Count: > 1 } ch)
+            var planned = (bot as IArenaBot)?.PlannedChoices;
+            if (planned is { Count: > 0 } && pick.Source.ActionType == "move" && pick.Source.Choices is { Count: > 0 } pc0)
+            {
+                firstPick = Math.Max(0, pc0.IndexOf(planned[0]));
+            }
+            else if (pick.Source.ActionType == "move" && pick.Source.Choices is { Count: > 1 } ch)
             {
                 var opts = ArenaAdapter.ChoiceCandidates(pick.Source, view, hints ?? ChoiceHints.Empty);
                 int k = Math.Clamp(bot.Choose(view with { Phase = Phase.Choice }, opts), 0, opts.Count - 1);
@@ -127,7 +132,10 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
             }
 
             var baseReq = ArenaAdapter.ToRequest(pick, state.Seq);
-            foreach (var choices in ArenaAdapter.ChoiceAttempts(pick.Source, firstPick))
+            var attempts = ArenaAdapter.ChoiceAttempts(pick.Source, firstPick);
+            if (planned is { Count: > 0 } && pick.Source.ActionType == "move" && pick.Source.Choices is { Count: > 0 })
+                attempts.Insert(0, [.. planned]);
+            foreach (var choices in attempts)
             {
                 baseReq.Choices = choices;
                 try

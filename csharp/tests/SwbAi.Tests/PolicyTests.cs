@@ -105,3 +105,24 @@ public class PolicyTests
         Assert.Equal(msg["options"]!.AsArray().Count, ev.Actions.Count);
     }
 }
+
+public class TeacherTests
+{
+    private static readonly CardDb Cards = CardDb.LoadDefault();
+
+    [Fact]
+    public void Teacher_PicksAnArenaMoveFromSimFixture()
+    {
+        try { SwbNative.EnsureLoaded(); }
+        catch (DllNotFoundException) { return; }
+        var s = JsonSerializer.Deserialize<GameStateResponse>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "arena_state_sim.json")), ArenaJson.Options)!;
+        using var bot = new ArenaTeacherBot(Cards, worlds: 1, beam: 4);
+        var view = ArenaAdapter.ToView(s, Cards);
+        var pool = ArenaAdapter.ToCandidates(s, view, Cards);
+        int i = bot.ChooseArena(s, view, pool);
+        Assert.InRange(i, 0, pool.Count - 1);
+        Assert.Equal(1, bot.SearchMoves);
+        Assert.Equal(0, bot.FallbackMoves);
+    }
+}

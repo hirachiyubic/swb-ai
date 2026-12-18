@@ -168,6 +168,7 @@ public sealed class HandCardDto
     public int AtkMod { get; set; }
     public int DefMod { get; set; }
     public int KwMod { get; set; }
+    public bool FusedThisTurn { get; set; }
 }
 
 public sealed class LegalAction

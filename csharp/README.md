@@ -72,6 +72,17 @@ dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll selfplay --games 10 --bot-b ra
 - `409`（seq 不一致・手番外など）は state を取り直してやり直す。5xx と通信エラーは指数バックオフで4回まで再試行
 - マリガンが「位置の一覧」1件だけで返る場合は、その部分集合をすべて候補にして Bot に選ばせる
 
+## 探索 Bot で動かす（おすすめ）
+
+swb-core 付属の探索 Bot（BC の教師）を、AiRENA の盤面から組み立てた局面で動かします。効果の対象選びも探索で決め、相手の伏せ札は相手の登録デッキ（initialDeck）から推定します。
+
+```powershell
+dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll play --games 1 --room <合言葉> --bot teacher
+# 強さと速さは --worlds（既定 2）と --beam（既定 8）で調整
+```
+
+シミュレータ（`selfplay/arena_sim.py`、相手は21デッキの RuleBot）で 210局 **89.0%**（先攻 93勝・後攻 94勝）。クラス別はエルフ 93%、ロイヤル 87%、ウィッチ 83%、ドラゴン 87%、ナイトメア 90%、ビショップ 90%、ネメシス 93%。1手の思考は中央値 43ms、最大 2秒。
+
 ## BC 方策で動かす（段階2のモデル）
 
 段階2で学習した `bc_policy.onnx` を、ONNX のまま C# から読んで手を選びます（ONNX Runtime）。
@@ -105,7 +116,7 @@ dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll play --games 1 --room <合言�
 | --- | --- |
 | 同じモデルを swb-core 上で直接（参考） | 68.7% |
 | 上の構成でマリガンと対象選びを RuleBot に任せた場合 | 63.1% |
-| AiRENA 経路（今回の C# Bot） | 50.8% |
+| AiRENA 経路（今回の C# Bot） | 53.8% |
 | RuleBot を AiRENA 経路で（経路の確認用） | 24.8%（直接 22.4%） |
 
 AiRENA 経路では 840 局すべてで局面を組み立てられ、エラーはありませんでした。勝率が下がるのは、AiRENA が返さない情報（墓場の中身、効果で手札に加わったカードや召喚の履歴、紋章など）を省いているのと、対象選びが RuleBot だからです。

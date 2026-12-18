@@ -60,6 +60,30 @@ public static partial class SwbNative
     [LibraryImport(Lib)]
     private static partial IntPtr swb_version();
 
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial IntPtr swb_env_open(string specJson);
+
+    [LibraryImport(Lib)]
+    private static partial void swb_env_free(IntPtr env);
+
+    [LibraryImport(Lib)]
+    private static unsafe partial IntPtr swb_env_eval(IntPtr env, byte* obs, byte* mask);
+
+    [LibraryImport(Lib)]
+    private static partial int swb_env_step(IntPtr env, int action);
+
+    [LibraryImport(Lib)]
+    private static partial IntPtr swb_teacher_new(int worlds, int beam, ulong seed);
+
+    [LibraryImport(Lib)]
+    private static partial void swb_teacher_free(IntPtr t);
+
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_set_pool(IntPtr t, long classId, long* ids, int n);
+
+    [LibraryImport(Lib)]
+    private static partial int swb_teacher_act(IntPtr t, IntPtr env);
+
     public static string Version => Marshal.PtrToStringUTF8(swb_version()) ?? "";
 
     /// <summary>swb-core のルールデータ（data/swb_bundle.json）を読む。プロセスで1回だけ実際に読む。</summary>
@@ -102,6 +126,99 @@ public static partial class SwbNative
             .Select(e => new NativeAction(e.GetProperty("action").GetInt32(), e.GetProperty("desc").Clone()))
             .ToList();
         return new Evaluation(obs, mask.Select(b => b != 0).ToArray(), actions);
+    }
+
+    /// <summary>LiveSpec から作った局面。効果の選択まで同じ局面で進めるのに使う。</summary>
+    public sealed class Env : IDisposable
+    {
+        internal IntPtr Handle;
+
+        public Env(string specJson)
+        {
+            EnsureLoaded();
+            lock (Gate)
+            {
+                Handle = swb_env_open(specJson);
+                if (Handle == IntPtr.Zero) throw new SwbNativeException(TakeError());
+            }
+        }
+
+        /// <summary>合法手の説明（観測は作らない）。</summary>
+        public unsafe IReadOnlyList<NativeAction> Actions()
+        {
+            IntPtr p;
+            lock (Gate)
+            {
+                p = swb_env_eval(Handle, null, null);
+                if (p == IntPtr.Zero) throw new SwbNativeException(TakeError());
+            }
+            return ParseActions(p);
+        }
+
+        public void Step(int action)
+        {
+            lock (Gate)
+                if (swb_env_step(Handle, action) != 0) throw new SwbNativeException(TakeError());
+        }
+
+        public void Dispose()
+        {
+            if (Handle != IntPtr.Zero) swb_env_free(Handle);
+            Handle = IntPtr.Zero;
+        }
+    }
+
+    /// <summary>swb-core 付属の探索 Bot（教師）。公開情報だけで、相手の伏せ札は設定したカード表から推定する。</summary>
+    public sealed class Teacher : IDisposable
+    {
+        private IntPtr _h;
+
+        public Teacher(int worlds = 2, int beam = 8, ulong seed = 0)
+        {
+            EnsureLoaded();
+            lock (Gate)
+            {
+                _h = swb_teacher_new(worlds, beam, seed);
+                if (_h == IntPtr.Zero) throw new SwbNativeException(TakeError());
+            }
+        }
+
+        /// <summary>相手の登録デッキ（AiRENA はオープンデッキリスト制）を、伏せ札の推定に使う。</summary>
+        public unsafe void SetOpponentDeck(int classId, IReadOnlyList<int> cardIds)
+        {
+            var ids = cardIds.Select(x => (long)x).ToArray();
+            lock (Gate)
+                fixed (long* p = ids)
+                    if (swb_teacher_set_pool(_h, classId, p, ids.Length) != 0) throw new SwbNativeException(TakeError());
+        }
+
+        /// <summary>局面 env で選ぶ行動番号（局面は進めない）。</summary>
+        public int Act(Env env)
+        {
+            lock (Gate)
+            {
+                int a = swb_teacher_act(_h, env.Handle);
+                if (a < 0) throw new SwbNativeException(TakeError());
+                return a;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_h != IntPtr.Zero) swb_teacher_free(_h);
+            _h = IntPtr.Zero;
+        }
+    }
+
+    private static List<NativeAction> ParseActions(IntPtr p)
+    {
+        string json;
+        try { json = Marshal.PtrToStringUTF8(p) ?? "[]"; }
+        finally { swb_free_string(p); }
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.EnumerateArray()
+            .Select(e => new NativeAction(e.GetProperty("action").GetInt32(), e.GetProperty("desc").Clone()))
+            .ToList();
     }
 
     private static string TakeError()

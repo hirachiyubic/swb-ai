@@ -1,0 +1,120 @@
+using System.Text.Json;
+using SwbAi.Arena;
+using SwbAi.Core;
+
+namespace SwbAi.Policy;
+
+/// <summary>
+/// swb-core 付属の探索 Bot（教師）で手番の行動と効果の選択を決める Bot。
+/// AiRENA の state を LiveSpec に組み立てて swb-core の局面に戻し、そこで探索する。
+/// 相手の伏せ札は相手の登録デッキ（initialDeck、オープンデッキリスト制で公開）から推定する。
+/// マリガンと、局面を作れなかったときは RuleBot に任せる。
+/// </summary>
+public sealed class ArenaTeacherBot : IArenaBot, IDisposable
+{
+    private readonly CardDb _cards;
+    private readonly SwbNative.Teacher _teacher;
+    private readonly RuleBot _fallback;
+    private readonly Action<string> _log;
+
+    public ArenaTeacherBot(CardDb cards, int worlds = 2, int beam = 8, ulong seed = 0, Action<string>? log = null)
+    {
+        _cards = cards;
+        _teacher = new SwbNative.Teacher(worlds, beam, seed);
+        _fallback = new RuleBot(cards);
+        _log = log ?? (_ => { });
+        Name = $"teacher:{worlds}:{beam}";
+    }
+
+    public string Name { get; }
+    public int SearchMoves { get; private set; }
+    public int FallbackMoves { get; private set; }
+    public IReadOnlyList<int>? PlannedChoices { get; private set; }
+
+    public int Choose(GameView view, IReadOnlyList<Candidate> candidates) => _fallback.Choose(view, candidates);
+
+    public int ChooseArena(GameStateResponse state, GameView view, IReadOnlyList<ArenaCandidate> pool)
+    {
+        PlannedChoices = null;
+        if (view.Phase == Phase.Main && pool.All(c => c.Candidate.Kind != ActKind.Mulligan))
+        {
+            foreach (var opt in new[] { new LiveSpecBuilder.Options(), new LiveSpecBuilder.Options(false, false, false) })
+            {
+                try
+                {
+                    int i = Search(state, pool, opt);
+                    if (i >= 0)
+                    {
+                        SearchMoves++;
+                        return i;
+                    }
+                    _log("  探索の手が AiRENA の合法手と対応しませんでした。RuleBot で選びます");
+                    break;
+                }
+                catch (SwbNativeException e)
+                {
+                    _log($"  探索に失敗（{(opt.History ? "履歴あり" : "履歴なし")}）: {e.Message}");
+                }
+            }
+        }
+        FallbackMoves++;
+        PlannedChoices = null;
+        return _fallback.Choose(view, pool.Select(p => p.Candidate).ToList());
+    }
+
+    private int Search(GameStateResponse state, IReadOnlyList<ArenaCandidate> pool, LiveSpecBuilder.Options opt)
+    {
+        var node = LiveSpecBuilder.BuildNode(state, _cards, opt);
+        string spec = node.ToJsonString();
+        var opp = state.YourSeat == 0 ? state.Battle.Second : state.Battle.First;
+        if (opp.InitialDeck.Count > 0)
+            _teacher.SetOpponentDeck((int)node["opp"]!["class_id"]!, opp.InitialDeck.Select(c => c.CardId).ToList());
+
+        using var env = new SwbNative.Env(spec);
+        using var specDoc = JsonDocument.Parse(spec);
+        int a = _teacher.Act(env);
+        var acts = env.Actions();
+        var chosen = acts.FirstOrDefault(x => x.Action == a) ?? throw new SwbNativeException($"探索の手 {a} が合法手にありません");
+        // エクストラPP は AiRENA では自動で使われるので送らない。swb-core 側で使ってから次の手を選び直す
+        for (int k = 0; k < 2 && chosen.Desc.GetProperty("type").GetString() == "use_extra_pp"; k++)
+        {
+            env.Step(a);
+            a = _teacher.Act(env);
+            acts = env.Actions();
+            chosen = acts.FirstOrDefault(x => x.Action == a) ?? throw new SwbNativeException($"探索の手 {a} が合法手にありません");
+        }
+        var cand = SwbCoreAdapter.ToCandidate(chosen.Desc, specDoc.RootElement);
+        int index = ArenaPolicyBot.IndexOf(pool.Select(p => p.Candidate).ToList(), cand);
+        if (index < 0)
+        {
+            _log($"  対応なし: {cand} src={cand.Source} / 候補: {string.Join(", ", pool.Select(p => $"{p.Candidate.Kind}:{p.Candidate.Source}"))}");
+            return -1;
+        }
+
+        // 同じ局面で手を進め、続く効果の選択も探索で決める（AiRENA には相対番号の列で送る）
+        var choices = new List<int>();
+        env.Step(a);
+        for (int k = 0; k < 8; k++)
+        {
+            var opts = env.Actions();
+            if (opts.Count == 0 || opts.Any(o => o.Desc.GetProperty("type").GetString() != "choose")) break;
+            int c = _teacher.Act(env);
+            var targets = opts.Where(o => !IsControl(o.Desc)).ToList();
+            int rel = targets.FindIndex(o => o.Action == c);
+            if (rel < 0) break; // 確定・取り消しは送らない
+            choices.Add(rel);
+            env.Step(c);
+        }
+        PlannedChoices = choices.Count > 0 ? choices : null;
+        return index;
+    }
+
+    private static bool IsControl(JsonElement desc)
+    {
+        if (!desc.TryGetProperty("option", out var o) || !o.TryGetProperty("option_id", out var id)) return false;
+        string s = id.GetString() ?? "";
+        return s.EndsWith(":confirm") || s.EndsWith(":cancel") || s == "confirm" || s == "cancel";
+    }
+
+    public void Dispose() => _teacher.Dispose();
+}

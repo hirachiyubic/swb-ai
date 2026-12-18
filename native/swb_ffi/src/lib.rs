@@ -13,6 +13,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use swb_core::env::ACTION_SIZE;
 use swb_core::obs_v4::{self, OBS_V4_SIZE};
 use swb_core::search::live;
+use swb_core::env::Env;
+use swb_core::search::arena::TurnMemory;
+use swb_core::search::determinize::Belief;
+use swb_core::search::eval::{Heuristic, Weights};
+use swb_core::search::plan::PlanCfg;
+use swb_core::search::teacher::{analyze_with, make_pool, LineCache, TeacherCfg};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
@@ -134,4 +142,187 @@ pub unsafe extern "C" fn swb_free_string(p: *mut c_char) {
     if !p.is_null() {
         drop(CString::from_raw(p));
     }
+}
+
+// ---- 局面ハンドル（効果の選択まで同じ局面で進めるため） ----
+
+/// LiveSpec JSON から局面を作ってハンドルを返す。失敗で null。`swb_env_free` で解放。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_open(spec_json: *const c_char) -> *mut Env {
+    guarded(std::ptr::null_mut(), || {
+        if !swb_core::bundle::is_loaded() {
+            return Err("call swb_load_bundle first".into());
+        }
+        let spec: live::LiveSpec = serde_json::from_str(read_str(spec_json)?).map_err(|e| format!("LiveSpec: {e}"))?;
+        Ok(Box::into_raw(Box::new(live::build(&spec)?)))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_free(env: *mut Env) {
+    if !env.is_null() {
+        drop(Box::from_raw(env));
+    }
+}
+
+/// ハンドルの局面の V4 観測・合法手マスクを書き、合法手の説明 JSON を返す（swb_live_eval と同じ形）。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_eval(env: *mut Env, obs_out: *mut u8, mask_out: *mut u8) -> *mut c_char {
+    guarded(std::ptr::null_mut(), || {
+        let env = env.as_mut().ok_or("null env")?;
+        eval_env(env, obs_out, mask_out)
+    })
+}
+
+/// 合法手 action で1手進める。成功で 0、失敗で -1。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_step(env: *mut Env, action: i32) -> i32 {
+    guarded(-1, || {
+        let env = env.as_mut().ok_or("null env")?;
+        let a = usize::try_from(action).map_err(|_| "negative action")?;
+        let m = env.action_mask().map_err(|e| format!("action_mask: {e:?}"))?;
+        if a >= ACTION_SIZE || !m[a] {
+            return Err(format!("action {a} is not legal"));
+        }
+        env.step(a).map_err(|e| format!("step: {e:?}"))?;
+        Ok(0)
+    })
+}
+
+unsafe fn eval_env(env: &mut Env, obs_out: *mut u8, mask_out: *mut u8) -> Result<*mut c_char, String> {
+    if !obs_out.is_null() {
+        let me = env.decision_player();
+        let obs = std::slice::from_raw_parts_mut(obs_out, OBS_V4_SIZE);
+        obs.fill(0);
+        let unknown = env.v4_unknown.clone().unwrap_or_default();
+        obs_v4::encode_v4_with_unknown(env, me, &unknown, obs).map_err(|e| format!("encode_v4: {e:?}"))?;
+    }
+    let mask = env.action_mask().map_err(|e| format!("action_mask: {e:?}"))?;
+    let mut descs = Vec::new();
+    for (i, &legal) in mask.iter().enumerate().take(ACTION_SIZE) {
+        if !mask_out.is_null() {
+            *mask_out.add(i) = legal as u8;
+        }
+        if legal {
+            descs.push(serde_json::json!({"action": i, "desc": live::describe(env, i)}));
+        }
+    }
+    Ok(into_raw(serde_json::Value::Array(descs).to_string()))
+}
+
+// ---- 探索 Bot（swb-core 付属の教師） ----
+
+pub struct TeacherHandle {
+    cfg: TeacherCfg,
+    belief: Arc<Belief>,
+    ev: Heuristic,
+    memory: TurnMemory,
+    lines: LineCache,
+    seed: u64,
+    calls: u64,
+}
+
+/// 探索 Bot を作る（Python の swb_core.Teacher(worlds, beam, seed) と同じ既定値）。`swb_teacher_free` で解放。
+#[no_mangle]
+pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut TeacherHandle {
+    guarded(std::ptr::null_mut(), || {
+        if !swb_core::bundle::is_loaded() {
+            return Err("call swb_load_bundle first".into());
+        }
+        let cfg = TeacherCfg {
+            worlds: worlds.max(1) as usize,
+            plan: PlanCfg {
+                beam: beam.max(1) as usize,
+                per_root: 2,
+                max_depth: 40,
+                node_cap: 20000,
+                root_only: None,
+                leaf_top: 0,
+                leaf_by_first: true,
+                step_prior_k: 0,
+            },
+            reply: true,
+            reply_plan: PlanCfg {
+                beam: 6,
+                per_root: 1,
+                max_depth: 30,
+                node_cap: 4000,
+                root_only: None,
+                leaf_top: 0,
+                leaf_by_first: false,
+                step_prior_k: 0,
+            },
+            reply_firsts: 6,
+            reply_per_first: 3,
+            reply_cap: 14,
+            lethal_budget: 3000,
+            threads: 1,
+            mulligan_keep_cost: 3,
+            burst: None,
+            pool: make_pool(1),
+            reuse_lines: true,
+            prior_k: 0,
+            reply_weight: 1.0,
+        };
+        Ok(Box::into_raw(Box::new(TeacherHandle {
+            cfg,
+            belief: Arc::new(Belief::Pool(HashMap::new())),
+            ev: Heuristic { w: Weights::default() },
+            memory: TurnMemory::default(),
+            lines: LineCache::default(),
+            seed,
+            calls: 0,
+        })))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_free(t: *mut TeacherHandle) {
+    if !t.is_null() {
+        drop(Box::from_raw(t));
+    }
+}
+
+/// 相手の伏せ札の推定に使うカード（相手の登録デッキ）を設定する。class_id ごとのカード一覧（重複込み）。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_pool(t: *mut TeacherHandle, class_id: i64, ids: *const i64, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let ids = if n <= 0 { &[][..] } else { std::slice::from_raw_parts(ids, n as usize) };
+        let mut cards = Vec::with_capacity(ids.len());
+        for &id in ids {
+            cards.push(swb_core::bundle::bundle().card(id).ok_or_else(|| format!("unknown card {id}"))?);
+        }
+        let mut m = HashMap::new();
+        m.insert(class_id, cards);
+        t.belief = Arc::new(Belief::Pool(m));
+        Ok(0)
+    })
+}
+
+/// 探索して手を選ぶ。戻り値は行動番号（0..112）、失敗で -1。局面は進めない。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let env = env.as_mut().ok_or("null env")?;
+        if t.cfg.reuse_lines {
+            if let Some(a) = t.lines.take(env) {
+                t.memory.visit(env);
+                return Ok(i32::from(a));
+            }
+        }
+        let seed = t.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ t.calls.wrapping_add(1);
+        let visited = t.memory.visit(env);
+        let out = analyze_with(env, &t.cfg, &t.belief, &t.ev, seed, &visited);
+        if let Some(e) = out.error() {
+            return Err(e.to_string());
+        }
+        t.calls = t.calls.wrapping_add(1);
+        if t.cfg.reuse_lines {
+            let line: &[u16] = if out.all_lethal { &out.line } else { &[] };
+            t.lines.store(env, line, out.action);
+        }
+        Ok(i32::from(out.action))
+    })
 }

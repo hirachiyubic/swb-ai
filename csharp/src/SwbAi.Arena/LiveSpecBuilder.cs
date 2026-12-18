@@ -72,7 +72,10 @@ public static class LiveSpecBuilder
         // エクストラPP（後攻のみ）。uses は使い切った回数、pending は起動したがまだ払っていない状態
         int uses = (p.ExtraPpEarlyUsed ? 1 : 0) + (p.ExtraPpLateUsed ? 1 : 0);
         bool pending = p.ExtraPpUsedThisTurn && !p.ExtraPpSpentThisTurn;
-        d["extra_pp_available"] = p.IsSecond && uses < 2 && !p.ExtraPpUsedThisTurn;
+        // 1～5ターン目に1回、6ターン目以降に1回。前半で使わなかった分は後半に持ち越さない（swb-core と同じ）
+        bool avail = p.IsSecond && !p.ExtraPpUsedThisTurn
+            && (p.TurnCount < 6 ? !p.ExtraPpEarlyUsed : !p.ExtraPpLateUsed && (p.ExtraPpEarlyUsed || uses == 0));
+        d["extra_pp_available"] = avail;
         d["extra_pp_uses"] = uses;
         if (p.ExtraPpUsedThisTurn) d["extra_pp_active"] = true;
         if (pending) d["extra_pp_pending"] = true;
@@ -86,6 +89,7 @@ public static class LiveSpecBuilder
             {
                 var c = cards.Get(h.Card.CardId);
                 var hi = new JsonObject { ["cost"] = ArenaAdapter.HandCost(h, cards), ["spellboost"] = h.Boosts };
+                if (h.FusedThisTurn) hi["fusion_used"] = true;
                 if (c is { Type: CardType.Follower } && (h.AtkMod != 0 || h.DefMod != 0))
                 {
                     hi["atk"] = Math.Max(0, c.Attack + h.AtkMod);
@@ -190,13 +194,14 @@ public static class LiveSpecBuilder
                 board.Add(a);
                 continue;
             }
-            int printed = (int)(cards.Get(b.Card.CardId)?.Keywords ?? Kw.None);
+            // swb-core が最初から持たせるキーワード（cards.json の intrinsic）との差分を渡す
+            int intrinsic = (int)(cards.Get(b.Card.CardId)?.Intrinsic ?? Kw.None);
             var kw = new JsonArray();
             var removed = new JsonArray();
             foreach (var (bit, name) in KwNames)
             {
                 if (bit is 32 or 512) continue; // バリア・潜伏は下の barrier / ambush で渡す
-                bool now = (b.Keywords & bit) != 0, was = (printed & bit) != 0;
+                bool now = (b.Keywords & bit) != 0, was = (intrinsic & bit) != 0;
                 if (now && !was) kw.Add(name);
                 if (!now && was) removed.Add(name);
             }

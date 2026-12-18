@@ -20,8 +20,18 @@ IBot MakeBot(string? name = null) => (name ?? opts.Get("bot", "rule")) switch
     "random" => new RandomBot(opts.Int("seed")),
     "rule" => new RuleBot(cards),
     "policy" => MakePolicy(),
-    var other => throw new ArgumentException($"--bot は rule / random / policy のどれかです（{other}）"),
+    "teacher" => MakeTeacher(),
+    var other => throw new ArgumentException($"--bot は rule / random / policy / teacher のどれかです（{other}）"),
 };
+
+// swb-core 付属の探索 Bot（--worlds、--beam で強さと速さを調整。既定 2 / 8）
+IBot MakeTeacher()
+{
+    SwbNative.EnsureLoaded();
+    bool quiet = opts.Command == "stdio" && !opts.Has("verbose");
+    Action<string>? log = quiet ? null : msg => Console.Error.WriteLine(msg);
+    return new ArenaTeacherBot(cards, opts.Int("worlds") ?? 2, opts.Int("beam") ?? 8, (ulong)(opts.Int("seed") ?? 0), log);
+}
 
 // BC 方策（--model に bc_policy.onnx、または環境変数 SWB_MODEL）。swb_ffi と data/swb_bundle.json も要る
 IBot MakePolicy()
@@ -113,7 +123,7 @@ try
                 swbai <command> [options]
                   setup  [--deck-name N] [--agent-name N]   ネメシス40枚を登録してエージェントを作る（SVA_USER_KEY）
                   agents                                    自分のエージェント一覧（SVA_USER_KEY）
-                  play   [--games N] [--room KEY] [--bot rule|random|policy] [--model bc_policy.onnx]
+                  play   [--games N] [--room KEY] [--bot rule|random|policy|teacher] [--model bc_policy.onnx]
                                                             SV AiRENA で対局（SVA_API_KEY）
                   selfplay [--games N] [--agents 1,2] [--bot-a rule] [--bot-b rule] [--room KEY] [--log-dir results]
                                                             自分のエージェント2体をルームマッチで連続対戦（SVA_USER_KEY）

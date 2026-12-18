@@ -27,6 +27,9 @@ import harness as h  # noqa: E402
 import swb_core as sc  # noqa: E402
 
 CARDS = json.loads((Path(__file__).resolve().parent.parent / "data" / "cards.json").read_text(encoding="utf-8"))["cards"]
+# swb-core が局面に置いたときに最初から持つキーワード（cards.json の kw は条件付きのものも含むので使わない）
+INTRINSIC = {int(k): v for k, v in json.loads((Path(__file__).resolve().parent.parent / "data" / "swb_bundle.json")
+                                              .read_text(encoding="utf-8"))["intrinsic_keyword_defs"]}
 KW_BITS = {"守护": 1, "疾驰": 2, "突进": 4, "必杀": 8, "吸血": 16, "屏障": 32, "灵气": 128, "威慑": 256, "潜行": 512}
 PLAY_KINDS = {"enhance": "PlayEnhanced", "accelerate": "PlayAsAccelerate", "crystallize": "PlayAsAmulet"}
 
@@ -45,14 +48,22 @@ def ref(cid: int) -> dict:
 
 def to_player(d: dict, is_me: bool, is_second: bool, turn: int, deck_list: list[int] | None = None) -> dict:
     uses = d.get("extra_pp_uses") or 0
+    # swb-core は回数だけ持つ。前半（1～5ターン目）と後半のどちらで使ったかを推定する
+    if uses >= 2:
+        early = late = True
+    elif uses == 1:
+        late = d["turns_started"] >= 6 and not d.get("extra_pp_available") and not d.get("extra_pp_active")
+        early = not late
+    else:
+        early = late = False
     board = []
     for b in d.get("board", []):
         if b["kind"] == "amulet":
             board.append({"type": "amulet", "card": ref(b["card"]), "countdown": b.get("countdown"),
                           "stackCount": b.get("stack", 0), "actedThisTurn": b.get("activated", False), "keywords": 0})
             continue
-        kw = card_info(b["card"])[5]
-        for k in b.get("kw", []):
+        kw = 0
+        for k in INTRINSIC.get(b["card"], []) + b.get("kw", []):
             kw |= KW_BITS.get(k, 0)
         for k in b.get("kw_removed", []):
             kw &= ~KW_BITS.get(k, 0)
@@ -74,7 +85,7 @@ def to_player(d: dict, is_me: bool, is_second: bool, turn: int, deck_list: list[
         "isSecond": is_second, "life": d["hp"], "maxLife": d.get("max_hp") or 20, "maxPp": d["max_pp"], "pp": d["pp"],
         "turnCount": d["turns_started"], "ep": d["evo"], "sep": d["super_evo"],
         "evolvedThisTurn": d.get("evolved_this_turn", False),
-        "extraPpEarlyUsed": uses >= 1, "extraPpLateUsed": uses >= 2,
+        "extraPpEarlyUsed": early, "extraPpLateUsed": late,
         "extraPpUsedThisTurn": bool(d.get("extra_pp_active") or d.get("extra_pp_pending")),
         "extraPpSpentThisTurn": bool(d.get("extra_pp_active") and not d.get("extra_pp_pending")),
         "attackedLeaderThisTurn": (d.get("follower_leader_attacks_this_turn") or 0) > 0,
@@ -97,10 +108,16 @@ def to_player(d: dict, is_me: bool, is_second: bool, turn: int, deck_list: list[
                          "costModifier": (hi.get("cost") if hi.get("cost") is not None else info[0]) - info[0],
                          "tempCostDelta": 0,
                          "atkMod": (hi["atk"] - info[2]) if hi.get("atk") is not None else 0,
-                         "defMod": (hi["hp"] - info[3]) if hi.get("hp") is not None else 0, "kwMod": 0})
+                         "defMod": (hi["hp"] - info[3]) if hi.get("hp") is not None else 0, "kwMod": 0,
+                         "fusedThisTurn": bool(hi.get("fusion_used"))})
         p["hand"] = hand
         p["deck"] = [{"card": ref(c)} for c in sorted(d.get("deck", []))]
     return p
+
+
+def is_control(d: dict) -> bool:
+    oid = str(d.get("option", {}).get("option_id", ""))
+    return oid.endswith(":confirm") or oid.endswith(":cancel") or oid in ("confirm", "cancel")
 
 
 def legal_actions(game, actions: list[int]) -> tuple[list[dict], list[int], str]:
@@ -141,6 +158,19 @@ def legal_actions(game, actions: list[int]) -> tuple[list[dict], list[int], str]
             continue
         out.append(la)
         ids.append(a)
+    # AiRENA はエクストラPPを自動で払う。使えば出せるようになる手も legalActions に並べ、
+    # 選ばれたら「エクストラPP → その手」の2手として進める
+    extra = [a for a, d in zip(actions, descs) if d.get("type") == "use_extra_pp"]
+    if extra:
+        g2 = game.clone_game()
+        g2.step(extra[0])
+        seen = {json.dumps(d, sort_keys=True) for d in descs}
+        more, more_ids, _ = legal_actions(g2, [a for a in g2.legal_actions()
+                                               if json.dumps(json.loads(sc.describe_action(g2, a)), sort_keys=True) not in seen])
+        for la, a in zip(more, more_ids):
+            if la["moveKind"] in ("Play", "PlayEnhanced", "PlayAsAccelerate", "PlayAsAmulet", "Fuse"):
+                out.append(la)
+                ids.append((extra[0], a))
     return out, ids, "playing"
 
 
@@ -169,12 +199,25 @@ class ArenaProcessBot(h.ProcessBot):
         super().__init__(command)
         self.name = "arena:" + command
         self.arena_moves = 0
+        self.pending: list[int] = []  # Bot が手に付けた効果の選択（相対番号）
 
     def decide(self, game, seat: int, actions: list[int]) -> int:
+        if getattr(self, "queue", None):
+            a = self.queue.pop(0)
+            if a in actions:
+                return actions.index(a)
+            self.queue = []
         first = json.loads(sc.describe_action(game, actions[0]))
         is_mulligan = first.get("type") == "choose" and str(first["option"].get("option_id", "")).startswith("mulligan:")
         if first.get("type") == "choose" and not is_mulligan:
+            if self.pending:
+                rel = self.pending.pop(0)
+                targets = [k for k, a in enumerate(actions) if not is_control(json.loads(sc.describe_action(game, a)))]
+                if 0 <= rel < len(targets):
+                    return targets[rel]
+            self.pending = []
             return super().decide(game, seat, actions)
+        self.pending = []
         t0 = time.perf_counter()
         state, ids = arena_state(game, seat, actions)
         self.proc.stdin.write(json.dumps({"type": "decide_arena", "state": state}, ensure_ascii=False) + "\n")
@@ -183,6 +226,7 @@ class ArenaProcessBot(h.ProcessBot):
         if not line:
             raise RuntimeError(f"{self.name} が応答しませんでした")
         r = json.loads(line)
+        self.pending = list(r.get("choices") or [])
         self.latency.append(time.perf_counter() - t0)
         self.arena_moves += 1
         if is_mulligan:
@@ -191,7 +235,11 @@ class ArenaProcessBot(h.ProcessBot):
                 if int(json.loads(sc.describe_action(game, a))["option_index"]) == mask:
                     return k
             return 0
-        return actions.index(ids[int(r["index"])])
+        pick = ids[int(r["index"])]
+        if isinstance(pick, tuple):
+            self.queue = [pick[1]]
+            return actions.index(pick[0])
+        return actions.index(pick)
 
 
 def play(bots: list, seed: int, max_steps: int, decks=None) -> dict:
