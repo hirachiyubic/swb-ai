@@ -112,6 +112,7 @@ def main() -> None:
     ap.add_argument("--hidden", type=int, default=1024)
     ap.add_argument("--hidden2", type=int, default=512)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--patience", type=int, default=5, help="検証の一致率がこのエポック数だけ伸びなければ打ち切る（0 = 打ち切らない）")
     args = ap.parse_args()
     args.ckpt.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(args.seed)
@@ -125,13 +126,14 @@ def main() -> None:
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     steps_per_epoch = max(1, len(train[2]) // args.batch)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=args.epochs * steps_per_epoch)
-    start_epoch, best = 0, -1.0
+    start_epoch, best, best_epoch = 0, -1.0, 0
     last = args.ckpt / "last.pt"
     if last.exists():
         ck = torch.load(last, map_location=device)
         if ck["args"]["hidden"] == args.hidden and ck["args"]["hidden2"] == args.hidden2 and ck["args"]["epochs"] == args.epochs:
             model.load_state_dict(ck["model"]); opt.load_state_dict(ck["opt"]); sched.load_state_dict(ck["sched"])
             start_epoch, best = ck["epoch"] + 1, ck["best"]
+            best_epoch = ck.get("best_epoch", ck["epoch"])
             print(f"last.pt から再開: エポック {start_epoch}、これまでの最高一致率 {best:.4f}", flush=True)
         else:
             print("last.pt の設定が違うので最初から学習します", flush=True)
@@ -160,11 +162,15 @@ def main() -> None:
             f.write(json.dumps(stats) + "\n")
         if stats["val_acc"] > best:
             best = stats["val_acc"]
+            best_epoch = epoch
             torch.save({"model": model.state_dict(), "args": vars(args) | {"data": str(args.data), "ckpt": str(args.ckpt)}, "stats": stats}, args.ckpt / "best.pt")
         tmp = args.ckpt / "last.tmp.pt"
-        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "epoch": epoch, "best": best,
+        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "epoch": epoch, "best": best, "best_epoch": best_epoch,
                     "args": vars(args) | {"data": str(args.data), "ckpt": str(args.ckpt)}}, tmp)
         os.replace(tmp, last)
+        if args.patience and epoch - best_epoch >= args.patience:
+            print(f"検証の一致率が {args.patience} エポック伸びていないので打ち切ります（最高はエポック {best_epoch + 1}）", flush=True)
+            break
 
     ck = torch.load(args.ckpt / "best.pt", map_location="cpu")
     final = BCNet(args.hidden, args.hidden2)
