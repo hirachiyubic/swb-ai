@@ -1,0 +1,635 @@
+{
+ "gameId": "7f9c1b8e-0000-4000-8000-000000000001",
+ "status": "playing",
+ "phase": "playing",
+ "seq": "23",
+ "yourSeat": "1",
+ "isYourTurn": true,
+ "battle": {
+  "first": {
+   "isSecond": false,
+   "life": "5",
+   "maxLife": 20,
+   "maxPp": 6,
+   "pp": 0,
+   "turnCount": 4,
+   "ep": 2,
+   "sep": 2,
+   "evolvedThisTurn": false,
+   "extraPpEarlyUsed": false,
+   "extraPpLateUsed": false,
+   "extraPpUsedThisTurn": false,
+   "extraPpSpentThisTurn": false,
+   "actedThisTurn": false,
+   "actedEvidenceThisTurn": false,
+   "attackedLeaderThisTurn": false,
+   "attackedLeaderPrevTurn": false,
+   "combo": 0,
+   "rally": 0,
+   "subjectsEntered": 0,
+   "deckFollowerBuff": 0,
+   "destroyedCountAtTurnStart": 0,
+   "playedOrigCostMask": 0,
+   "handCount": 4,
+   "deckCount": "28",
+   "graveyardCount": 3,
+   "banishedCount": 0,
+   "initialDeck": [
+    {
+     "cardId": 10503210,
+     "form": "base"
+    },
+    {
+     "cardId": 10503210,
+     "form": "base"
+    },
+    {
+     "cardId": 10503210,
+     "form": "base"
+    },
+    {
+     "cardId": 10573310,
+     "form": "base"
+    },
+    {
+     "cardId": 10573310,
+     "form": "base"
+    },
+    {
+     "cardId": 10573310,
+     "form": "base"
+    },
+    {
+     "cardId": 10574120,
+     "form": "base"
+    },
+    {
+     "cardId": 10574120,
+     "form": "base"
+    },
+    {
+     "cardId": 10574120,
+     "form": "base"
+    },
+    {
+     "cardId": 10874110,
+     "form": "base"
+    },
+    {
+     "cardId": 10874110,
+     "form": "base"
+    },
+    {
+     "cardId": 10874120,
+     "form": "base"
+    },
+    {
+     "cardId": 10874120,
+     "form": "base"
+    },
+    {
+     "cardId": 10874120,
+     "form": "base"
+    },
+    {
+     "cardId": 10974120,
+     "form": "base"
+    },
+    {
+     "cardId": 10974120,
+     "form": "base"
+    },
+    {
+     "cardId": 11002110,
+     "form": "base"
+    },
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11071110,
+     "form": "base"
+    },
+    {
+     "cardId": 11071110,
+     "form": "base"
+    },
+    {
+     "cardId": 11071110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072310,
+     "form": "base"
+    },
+    {
+     "cardId": 11072310,
+     "form": "base"
+    },
+    {
+     "cardId": 11073110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11074110,
+     "form": "base"
+    },
+    {
+     "cardId": 11074110,
+     "form": "base"
+    },
+    {
+     "cardId": 11074110,
+     "form": "base"
+    },
+    {
+     "cardId": 11074120,
+     "form": "base"
+    },
+    {
+     "cardId": 11074120,
+     "form": "base"
+    },
+    {
+     "cardId": 11074120,
+     "form": "base"
+    }
+   ],
+   "artifactKinds": [],
+   "destroyedFollowers": [],
+   "publicSpent": [],
+   "board": [
+    {
+     "type": "follower",
+     "attack": 1,
+     "maxDefense": 1,
+     "damage": 0,
+     "isEvolved": false,
+     "isSuperEvolved": false,
+     "playedThisTurn": false,
+     "attacksThisTurn": 0,
+     "tempAtk": 0,
+     "cantAttack": false,
+     "tempAttack2": false,
+     "tempStealth": false,
+     "card": {
+      "cardId": 11071110,
+      "form": "base"
+     },
+     "keywords": 0,
+     "markedForDestroy": false,
+     "abilitiesLost": false,
+     "lastWordLost": false,
+     "fused": false,
+     "stage": 0,
+     "usedThisTurn": false
+    }
+   ],
+   "crests": []
+  },
+  "second": {
+   "isSecond": true,
+   "life": 15,
+   "maxLife": 20,
+   "maxPp": 5,
+   "pp": "5",
+   "turnCount": 4,
+   "ep": 2,
+   "sep": 2,
+   "evolvedThisTurn": false,
+   "extraPpEarlyUsed": false,
+   "extraPpLateUsed": false,
+   "extraPpUsedThisTurn": false,
+   "extraPpSpentThisTurn": false,
+   "actedThisTurn": false,
+   "actedEvidenceThisTurn": false,
+   "attackedLeaderThisTurn": false,
+   "attackedLeaderPrevTurn": false,
+   "combo": 0,
+   "rally": 0,
+   "subjectsEntered": 0,
+   "deckFollowerBuff": 0,
+   "destroyedCountAtTurnStart": 0,
+   "playedOrigCostMask": 0,
+   "handCount": 3,
+   "deckCount": "28",
+   "graveyardCount": 3,
+   "banishedCount": 0,
+   "initialDeck": [
+    {
+     "cardId": 10503210,
+     "form": "base"
+    },
+    {
+     "cardId": 10503210,
+     "form": "base"
+    },
+    {
+     "cardId": 10503210,
+     "form": "base"
+    },
+    {
+     "cardId": 10573310,
+     "form": "base"
+    },
+    {
+     "cardId": 10573310,
+     "form": "base"
+    },
+    {
+     "cardId": 10573310,
+     "form": "base"
+    },
+    {
+     "cardId": 10574120,
+     "form": "base"
+    },
+    {
+     "cardId": 10574120,
+     "form": "base"
+    },
+    {
+     "cardId": 10574120,
+     "form": "base"
+    },
+    {
+     "cardId": 10874110,
+     "form": "base"
+    },
+    {
+     "cardId": 10874110,
+     "form": "base"
+    },
+    {
+     "cardId": 10874120,
+     "form": "base"
+    },
+    {
+     "cardId": 10874120,
+     "form": "base"
+    },
+    {
+     "cardId": 10874120,
+     "form": "base"
+    },
+    {
+     "cardId": 10974120,
+     "form": "base"
+    },
+    {
+     "cardId": 10974120,
+     "form": "base"
+    },
+    {
+     "cardId": 11002110,
+     "form": "base"
+    },
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11071110,
+     "form": "base"
+    },
+    {
+     "cardId": 11071110,
+     "form": "base"
+    },
+    {
+     "cardId": 11071110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072310,
+     "form": "base"
+    },
+    {
+     "cardId": 11072310,
+     "form": "base"
+    },
+    {
+     "cardId": 11073110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11074110,
+     "form": "base"
+    },
+    {
+     "cardId": 11074110,
+     "form": "base"
+    },
+    {
+     "cardId": 11074110,
+     "form": "base"
+    },
+    {
+     "cardId": 11074120,
+     "form": "base"
+    },
+    {
+     "cardId": 11074120,
+     "form": "base"
+    },
+    {
+     "cardId": 11074120,
+     "form": "base"
+    }
+   ],
+   "artifactKinds": [],
+   "destroyedFollowers": [],
+   "publicSpent": [],
+   "board": [
+    {
+     "type": "follower",
+     "attack": "3",
+     "maxDefense": 3,
+     "damage": 0,
+     "isEvolved": false,
+     "isSuperEvolved": false,
+     "playedThisTurn": false,
+     "attacksThisTurn": 0,
+     "tempAtk": 0,
+     "cantAttack": false,
+     "tempAttack2": false,
+     "tempStealth": false,
+     "card": {
+      "cardId": 11073110,
+      "form": "base"
+     },
+     "keywords": 0,
+     "markedForDestroy": false,
+     "abilitiesLost": false,
+     "lastWordLost": false,
+     "fused": false,
+     "stage": 0,
+     "usedThisTurn": false
+    },
+    {
+     "type": "follower",
+     "attack": 2,
+     "maxDefense": 2,
+     "damage": 0,
+     "isEvolved": false,
+     "isSuperEvolved": false,
+     "playedThisTurn": false,
+     "attacksThisTurn": 0,
+     "tempAtk": 0,
+     "cantAttack": false,
+     "tempAttack2": false,
+     "tempStealth": false,
+     "card": {
+      "cardId": 10874120,
+      "form": "base"
+     },
+     "keywords": 0,
+     "markedForDestroy": false,
+     "abilitiesLost": false,
+     "lastWordLost": false,
+     "fused": false,
+     "stage": 0,
+     "usedThisTurn": false
+    }
+   ],
+   "crests": [],
+   "hand": [
+    {
+     "card": {
+      "cardId": 11074110,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": 0,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0,
+     "fused": false,
+     "fusedThisTurn": false,
+     "lastWordLost": false,
+     "tempCostDelta": 0
+    },
+    {
+     "card": {
+      "cardId": 10874120,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": 0,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0,
+     "fused": false,
+     "fusedThisTurn": false,
+     "lastWordLost": false,
+     "tempCostDelta": 0
+    },
+    {
+     "card": {
+      "cardId": 11071110,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": -1,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0,
+     "fused": false,
+     "fusedThisTurn": false,
+     "lastWordLost": false,
+     "tempCostDelta": 0
+    }
+   ]
+  },
+  "current": 1,
+  "totalTurns": 8,
+  "turnLimit": 80,
+  "winner": null,
+  "isDraw": false,
+  "isBothLose": false
+ },
+ "legalActions": [
+  {
+   "actionType": "move",
+   "moveKind": "Play",
+   "index": 1,
+   "cardId": 10874120,
+   "cardName": null,
+   "target": null,
+   "targetCardId": null,
+   "targetCardName": null,
+   "choices": null,
+   "label": "アナタの先輩・エースをプレイ"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Play",
+   "index": 2,
+   "cardId": 11071110,
+   "cardName": null,
+   "target": null,
+   "targetCardId": null,
+   "targetCardName": null,
+   "choices": [
+    0,
+    1
+   ],
+   "label": "人滅の執事をプレイ"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Attack",
+   "index": 0,
+   "cardId": 11073110,
+   "cardName": null,
+   "target": 0,
+   "targetCardId": 11071110,
+   "targetCardName": null,
+   "choices": null,
+   "label": "人滅の紳士で人滅の執事を攻撃"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "AttackLeader",
+   "index": 0,
+   "cardId": 11073110,
+   "cardName": null,
+   "target": null,
+   "targetCardId": null,
+   "targetCardName": null,
+   "choices": null,
+   "label": "人滅の紳士でリーダーを攻撃"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "AttackLeader",
+   "index": 1,
+   "cardId": 10874120,
+   "cardName": null,
+   "target": null,
+   "targetCardId": null,
+   "targetCardName": null,
+   "choices": null,
+   "label": "アナタの先輩・エースでリーダーを攻撃"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Evolve",
+   "index": 0,
+   "cardId": 11073110,
+   "cardName": null,
+   "target": null,
+   "targetCardId": null,
+   "targetCardName": null,
+   "choices": null,
+   "label": "人滅の紳士を進化"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "ExtraPp",
+   "index": null,
+   "cardId": null,
+   "cardName": null,
+   "target": null,
+   "targetCardId": null,
+   "targetCardName": null,
+   "choices": null,
+   "label": "エクストラPP"
+  },
+  {
+   "actionType": "end_turn",
+   "moveKind": null,
+   "index": null,
+   "cardId": null,
+   "cardName": null,
+   "target": null,
+   "targetCardId": null,
+   "targetCardName": null,
+   "choices": null,
+   "label": "ターン終了"
+  }
+ ],
+ "rulesVersion": 17,
+ "actionHistory": []
+}

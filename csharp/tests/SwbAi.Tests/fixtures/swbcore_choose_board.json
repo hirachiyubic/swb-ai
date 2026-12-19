@@ -1,0 +1,296 @@
+{
+ "type": "decide",
+ "seat": 1,
+ "view": {
+  "seed": 0,
+  "turn": 5,
+  "first": 0,
+  "me": {
+   "class_id": 7,
+   "hp": 20,
+   "max_hp": 20,
+   "pp": 1,
+   "max_pp": 3,
+   "evo": 2,
+   "super_evo": 2,
+   "turns_started": 3,
+   "evolved_this_turn": false,
+   "super_evolved_this_turn": false,
+   "cards_played_this_turn": 2,
+   "cards_used_this_turn": [
+    11073310,
+    10573310
+   ],
+   "shadows": 1,
+   "extra_pp_available": false,
+   "extra_pp_uses": 0,
+   "hand": [
+    11074110,
+    10573310,
+    11002110,
+    11072310
+   ],
+   "hand_info": [
+    {
+     "cost": 9,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": true,
+     "public_known": true
+    },
+    {
+     "cost": 1,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    },
+    {
+     "cost": 3,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    },
+    {
+     "cost": 5,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    }
+   ],
+   "known_hand": [
+    {
+     "slot": 0,
+     "card": 11074110
+    }
+   ],
+   "hand_span": [
+    0,
+    4
+   ],
+   "known_runtime": [
+    {
+     "slot": 0,
+     "card": 11074110,
+     "origin": "deck"
+    }
+   ],
+   "fusions": [
+    {
+     "zone": "hand",
+     "slot": 0,
+     "used_this_turn": true,
+     "materials": [
+      {
+       "card": 10503210,
+       "into_card": 11074110,
+       "sequence": 1
+      }
+     ]
+    }
+   ],
+   "hand_hidden": 0,
+   "deck": [
+    10503210,
+    10503210,
+    10573310,
+    10574120,
+    10574120,
+    10574120,
+    10874110,
+    10874110,
+    10874120,
+    10874120,
+    10874120,
+    10974120,
+    10974120,
+    11003210,
+    11003210,
+    11003210,
+    11071110,
+    11071110,
+    11071110,
+    11072110,
+    11072110,
+    11072110,
+    11072310,
+    11073110,
+    11073110,
+    11073110,
+    11073310,
+    11073310,
+    11074110,
+    11074110,
+    11074120,
+    11074120,
+    11074120
+   ],
+   "deck_count": 33,
+   "initial_deck_size": 40,
+   "deck_list": [
+    10503210,
+    10503210,
+    10503210,
+    10573310,
+    10573310,
+    10573310,
+    10574120,
+    10574120,
+    10574120,
+    10874110,
+    10874110,
+    10874120,
+    10874120,
+    10874120,
+    10974120,
+    10974120,
+    11002110,
+    11003210,
+    11003210,
+    11003210,
+    11071110,
+    11071110,
+    11071110,
+    11072110,
+    11072110,
+    11072110,
+    11072310,
+    11072310,
+    11073110,
+    11073110,
+    11073110,
+    11073310,
+    11073310,
+    11073310,
+    11074110,
+    11074110,
+    11074110,
+    11074120,
+    11074120,
+    11074120
+   ],
+   "revealed": [
+    10573310,
+    11073310,
+    11074110
+   ],
+   "graveyard": [
+    11073310
+   ],
+   "graveyard_info": [
+    {
+     "slot": 0,
+     "cause": "spell_resolved"
+    }
+   ],
+   "played": [
+    11073310,
+    10573310
+   ],
+   "played_card_base_costs": [
+    1,
+    1
+   ],
+   "public_history": {
+    "cards": [
+     {
+      "card": 11073310,
+      "kind": 1,
+      "turn": 5
+     },
+     {
+      "card": 10573310,
+      "kind": 1,
+      "turn": 5
+     }
+    ]
+   },
+   "entered": [],
+   "emblems": [],
+   "board": [
+    {
+     "kind": "amulet",
+     "card": 90001210,
+     "origin": "token",
+     "countdown": null,
+     "activated": false,
+     "clue_count": 1
+    }
+   ]
+  },
+  "opp": {
+   "class_id": 7,
+   "hp": 20,
+   "max_hp": 20,
+   "pp": 2,
+   "max_pp": 2,
+   "evo": 2,
+   "super_evo": 2,
+   "turns_started": 2,
+   "evolved_this_turn": false,
+   "super_evolved_this_turn": false,
+   "cards_played_this_turn": 0,
+   "shadows": 1,
+   "extra_pp_available": true,
+   "extra_pp_uses": 0,
+   "hand": [],
+   "hand_info": [],
+   "hand_hidden": 5,
+   "deck": [],
+   "deck_count": 34,
+   "initial_deck_size": 40,
+   "deck_list": [],
+   "revealed": [
+    11073310
+   ],
+   "graveyard": [
+    11073310
+   ],
+   "graveyard_info": [
+    {
+     "slot": 0,
+     "cause": "spell_resolved"
+    }
+   ],
+   "played": [
+    11073310
+   ],
+   "played_card_base_costs": [
+    1
+   ],
+   "public_history": {
+    "cards": [
+     {
+      "card": 11073310,
+      "kind": 1,
+      "turn": 2
+     }
+    ]
+   },
+   "entered": [],
+   "emblems": [],
+   "board": []
+  }
+ },
+ "options": [
+  {
+   "choice_kind": "board",
+   "option": {
+    "label": "神域的物证",
+    "option_id": "entity:19",
+    "target": {
+     "card": 90001210,
+     "owner": "self",
+     "slot": 0,
+     "zone": "board"
+    }
+   },
+   "option_count": 1,
+   "option_index": 0,
+   "prompt": "为 诚心的尽小花 选择目标",
+   "type": "choose"
+  }
+ ]
+}

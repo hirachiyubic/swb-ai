@@ -1,0 +1,380 @@
+{
+ "type": "decide",
+ "seat": 1,
+ "view": {
+  "seed": 0,
+  "turn": 7,
+  "first": 0,
+  "me": {
+   "class_id": 7,
+   "hp": 20,
+   "max_hp": 20,
+   "pp": 4,
+   "max_pp": 4,
+   "evo": 2,
+   "super_evo": 2,
+   "turns_started": 4,
+   "evolved_this_turn": false,
+   "super_evolved_this_turn": false,
+   "cards_played_this_turn": 0,
+   "shadows": 2,
+   "extra_pp_available": false,
+   "extra_pp_uses": 0,
+   "hand": [
+    11074110,
+    10573310,
+    11002110,
+    11072310,
+    11073310
+   ],
+   "hand_info": [
+    {
+     "cost": 9,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": true
+    },
+    {
+     "cost": 1,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    },
+    {
+     "cost": 3,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    },
+    {
+     "cost": 5,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    },
+    {
+     "cost": 1,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    }
+   ],
+   "known_hand": [
+    {
+     "slot": 0,
+     "card": 11074110
+    }
+   ],
+   "hand_span": [
+    0,
+    4
+   ],
+   "known_runtime": [
+    {
+     "slot": 0,
+     "card": 11074110,
+     "origin": "deck"
+    }
+   ],
+   "fusions": [
+    {
+     "zone": "hand",
+     "slot": 0,
+     "materials": [
+      {
+       "card": 10503210,
+       "into_card": 11074110,
+       "sequence": 1
+      }
+     ]
+    }
+   ],
+   "hand_hidden": 0,
+   "deck": [
+    10503210,
+    10503210,
+    10573310,
+    10574120,
+    10574120,
+    10574120,
+    10874110,
+    10874110,
+    10874120,
+    10874120,
+    10874120,
+    10974120,
+    10974120,
+    11003210,
+    11003210,
+    11003210,
+    11071110,
+    11071110,
+    11071110,
+    11072110,
+    11072110,
+    11072110,
+    11072310,
+    11073110,
+    11073110,
+    11073110,
+    11073310,
+    11074110,
+    11074110,
+    11074120,
+    11074120,
+    11074120
+   ],
+   "deck_count": 32,
+   "initial_deck_size": 40,
+   "deck_list": [
+    10503210,
+    10503210,
+    10503210,
+    10573310,
+    10573310,
+    10573310,
+    10574120,
+    10574120,
+    10574120,
+    10874110,
+    10874110,
+    10874120,
+    10874120,
+    10874120,
+    10974120,
+    10974120,
+    11002110,
+    11003210,
+    11003210,
+    11003210,
+    11071110,
+    11071110,
+    11071110,
+    11072110,
+    11072110,
+    11072110,
+    11072310,
+    11072310,
+    11073110,
+    11073110,
+    11073110,
+    11073310,
+    11073310,
+    11073310,
+    11074110,
+    11074110,
+    11074110,
+    11074120,
+    11074120,
+    11074120
+   ],
+   "revealed": [
+    10573310,
+    11073310,
+    11074110
+   ],
+   "graveyard": [
+    11073310,
+    10573310
+   ],
+   "graveyard_info": [
+    {
+     "slot": 0,
+     "cause": "spell_resolved"
+    },
+    {
+     "slot": 1,
+     "cause": "spell_resolved"
+    }
+   ],
+   "played": [
+    11073310,
+    10573310
+   ],
+   "played_card_base_costs": [
+    1,
+    1
+   ],
+   "public_history": {
+    "cards": [
+     {
+      "card": 11073310,
+      "kind": 1,
+      "turn": 5
+     },
+     {
+      "card": 10573310,
+      "kind": 1,
+      "turn": 5
+     }
+    ]
+   },
+   "entered": [],
+   "emblems": [],
+   "board": [
+    {
+     "kind": "unit",
+     "card": 90074140,
+     "from_token": true,
+     "origin": "transformed",
+     "atk": 3,
+     "hp": 3,
+     "max_hp": 3,
+     "can_attack": true,
+     "summoned_this_turn": false,
+     "attacked": false,
+     "attacks_remaining": 1,
+     "evolved": false,
+     "super_evolved": false,
+     "kw": [],
+     "kw_removed": [],
+     "barrier": 0,
+     "leader_attack": true,
+     "ambush": false
+    }
+   ]
+  },
+  "opp": {
+   "class_id": 7,
+   "hp": 20,
+   "max_hp": 20,
+   "pp": 0,
+   "max_pp": 3,
+   "evo": 2,
+   "super_evo": 2,
+   "turns_started": 3,
+   "evolved_this_turn": false,
+   "super_evolved_this_turn": false,
+   "cards_played_this_turn": 0,
+   "shadows": 1,
+   "extra_pp_available": true,
+   "extra_pp_uses": 0,
+   "hand": [],
+   "hand_info": [],
+   "hand_hidden": 4,
+   "deck": [],
+   "deck_count": 33,
+   "initial_deck_size": 40,
+   "deck_list": [],
+   "revealed": [
+    10503210,
+    11071110,
+    11073310
+   ],
+   "graveyard": [
+    11073310
+   ],
+   "graveyard_info": [
+    {
+     "slot": 0,
+     "cause": "spell_resolved"
+    }
+   ],
+   "played": [
+    11073310,
+    10503210,
+    11071110
+   ],
+   "played_card_base_costs": [
+    1,
+    1,
+    2
+   ],
+   "public_history": {
+    "cards": [
+     {
+      "card": 11073310,
+      "kind": 1,
+      "turn": 2
+     },
+     {
+      "card": 10503210,
+      "kind": 1,
+      "turn": 6
+     },
+     {
+      "card": 11071110,
+      "kind": 1,
+      "turn": 6
+     }
+    ],
+    "entries": [
+     {
+      "turn": 6,
+      "cause": "play"
+     }
+    ]
+   },
+   "entered": [
+    11071110
+   ],
+   "emblems": [],
+   "cooperation": 1,
+   "board": [
+    {
+     "kind": "amulet",
+     "card": 10503210,
+     "countdown": 4,
+     "activated": false
+    },
+    {
+     "kind": "unit",
+     "card": 11071110,
+     "atk": 2,
+     "hp": 2,
+     "max_hp": 2,
+     "can_attack": false,
+     "summoned_this_turn": true,
+     "attacked": false,
+     "attacks_remaining": 1,
+     "evolved": false,
+     "super_evolved": false,
+     "kw": [],
+     "kw_removed": [],
+     "barrier": 0,
+     "leader_attack": false,
+     "ambush": false
+    }
+   ]
+  }
+ },
+ "options": [
+  {
+   "type": "end_turn"
+  },
+  {
+   "card": 10573310,
+   "hand_slot": 1,
+   "mode": "normal",
+   "type": "play"
+  },
+  {
+   "card": 11002110,
+   "hand_slot": 2,
+   "mode": "normal",
+   "type": "play"
+  },
+  {
+   "card": 11073310,
+   "hand_slot": 4,
+   "mode": "normal",
+   "type": "play"
+  },
+  {
+   "attacker": 90074140,
+   "attacker_slot": 0,
+   "target": {
+    "card": 11071110,
+    "owner": "opponent",
+    "slot": 1,
+    "zone": "board"
+   },
+   "type": "attack"
+  }
+ ]
+}
