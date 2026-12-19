@@ -242,7 +242,9 @@ def head_to_head(net_a: BCNet, net_b, decks: Decks, games: int, threads: int, se
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--core", type=Path, required=True)
-    ap.add_argument("--init", type=Path, help="開始する方策（BC の best.pt）。--ckpt に last.pt があればそちらを優先")
+    ap.add_argument("--init", type=Path, help="開始する方策（BC の best.pt か、PPO の policy_latest.pt）。--ckpt に last.pt があればそちらを優先。"
+                    "policy_latest.pt なら更新回数・局数を引き継ぐ（エントロピー係数のアニーリングが続きになる。最適化の状態は新しく作る）")
+    ap.add_argument("--anchor", type=Path, help="定点評価の基準にする方策（既定は --init。PPO の途中から始めるときは BC の best.pt を指定）")
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--decks", type=Path, default=HERE.parent / "data" / "opponent_decks.json")
     ap.add_argument("--my-deck", default="Nightmare-Champ", help="自分のデッキ（opponent_decks.json の agent 名か nemesis）")
@@ -306,11 +308,19 @@ def main() -> None:
         net.load_state_dict(state["model"])
     else:
         net.load_state_dict(ck["model"])
-        atomic_save(policy_ckpt(net, hidden, hidden2, {"update": 0, "source": str(args.init)}), args.ckpt / "pool" / "u0000000.pt")
-        atomic_save(policy_ckpt(net, hidden, hidden2, {"source": str(args.init)}), args.ckpt / "anchor.pt")  # 定点評価の基準（BC）
+        anchor_src = args.anchor or args.init
+        anchor_net = load_net(anchor_src, "cpu") if args.anchor else net
+        ah, ah2 = (anchor_net.body[0].out_features, anchor_net.body[2].out_features)
+        atomic_save(policy_ckpt(anchor_net, ah, ah2, {"update": 0, "source": str(anchor_src)}), args.ckpt / "pool" / "u0000000.pt")
+        atomic_save(policy_ckpt(anchor_net, ah, ah2, {"source": str(anchor_src)}), args.ckpt / "anchor.pt")  # 定点評価の基準（BC）
+        if ck.get("update"):
+            atomic_save(policy_ckpt(net, hidden, hidden2, {"update": ck["update"]}), args.ckpt / "pool" / f"u{ck['update']:07d}.pt")
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
     update = games_total = samples_total = opt_steps = 0
     best = -1.0
+    if not state and ck.get("update"):  # PPO の途中（policy_latest.pt）から: 回数を引き継ぐ
+        update, games_total = int(ck["update"]), int(ck.get("games", 0))
+        print(f"{args.init} から続けます: 更新 {update:,} 回目・対局 {games_total:,}（最適化の状態は新しく作り、ウォームアップし直す）", flush=True)
     if state:
         opt.load_state_dict(state["opt"])
         update, games_total, samples_total, opt_steps, best = state["update"], state["games"], state["samples"], state["opt_steps"], state["best"]

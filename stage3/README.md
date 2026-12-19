@@ -8,6 +8,24 @@ Colab では **`stage3_colab.ipynb` を L4 で「すべてのセルを実行」*
 | `train_ppo.py` | PPO 自己対戦。ネットは段階2の BCNet そのもの（V4 観察 → 112 行動＋価値）なので、BC から始められ、ONNX も同じ形（C# の ArenaPolicyBot でそのまま動く） |
 | `eval_ppo.py` | 方策を探索 Bot（Teacher）・ランダムと 21 デッキ×先後入れ替えで対戦させる。複数の .pt を同じ対局で比べられる。全コア並列 |
 | `make_notebook.py` | 上の2本と `stage2/train_bc.py`・`data/opponent_decks.json` を埋め込んだ `stage3_colab.ipynb` を作り直す |
+| `make_kaggle_notebook.py` | 同じものを埋め込んだ Kaggle 版 `stage3_kaggle.ipynb` と、Kaggle API で起動するための `kaggle/kernel-metadata.json` を作り直す |
+
+## Kaggle Notebook で回す（`stage3_kaggle.ipynb`）
+
+Colab と同じ学習を Kaggle で回す。「Save Version → Save & Run All」で実行すればブラウザを閉じても止まらず、進み具合は ntfy でスマホに届く。
+
+| | Colab 版 | Kaggle 版 |
+| --- | --- | --- |
+| マシン | L4・12 コア | GPU T4 x2・4 コア（対局が律速なので速さは 1/3 ほどの見込み、推測） |
+| 1 回の長さ | `TRAIN_MINUTES`（既定 8 時間） | セッション上限 12 時間から自動（準備と最後の評価・保存に 45 分残す）。GPU は週 30 時間 |
+| 同時対戦 | 8,192 | CPU コア数 × 1,024（4 コアで 4,096） |
+| 続きの置き場 | Drive `swb/ppo/<RUN>/` | Kaggle Dataset（`CKPT_DATASET`）。Secret の `KAGGLE_API_TOKEN` があれば始めに最新版を読み、終わりに新しいバージョンを上げる。無ければ入力（Add Input）から探し、結果はバージョンの出力 `ppo/<RUN>/` に残る |
+| 進み具合 | Drive の `ppo/logs/` | ntfy（`NTFY_TOPIC`）に開始・1 時間ごと・終了・失敗を通知。出力の `status.txt` にも書く |
+
+始める場所は次の順に探す：`last.pt`（完全な続き）→ `policy_latest.pt`（PPO の方策だけ。`train_ppo.py --init` が更新回数・局数を引き継ぎ、最適化の状態は作り直してウォームアップする）→ BC の `best.pt`。
+`anchor.pt`（開始時の BC）か BC の `best.pt` も一緒に置くと、定点評価の「BC に」が Colab のときと同じ基準のまま続く（無いと開始時の方策が基準になる）。
+
+手元での確認（2026-12-19、開発用コンテナ 4 コア・CPU のみ、`KAGGLE_ROOT` で場所を差し替え）：Drive の `policy_latest.pt`（更新 19,050 回）から 18 分学習 → 評価 → 保存、その出力を入力にして `last.pt` から続き、の 2 回とも最後まで通った。Kaggle 上と ntfy・Dataset への保存はまだ試していない。
 
 ## 設定の根拠（Kaggle ポケカAIコンペ上位解法）
 
