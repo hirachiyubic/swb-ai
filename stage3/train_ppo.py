@@ -31,6 +31,7 @@ import os
 import random
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -169,9 +170,13 @@ class Arena:
         self.my_seat[i], self.opp_class[i] = seat, opp[1]
         return (me[0], me[1], opp[0], opp[1]) if seat == 0 else (opp[0], opp[1], me[0], me[1])
 
-    def step(self, actions: np.ndarray) -> None:
-        self.env.step_rl_v4_into(actions, self.obs, self.orc, self.mask, self.rew, self.done, self.dp)
-        err = np.asarray(self.env.errors())
+    def step(self, actions: np.ndarray, a: int = 0, b: int | None = None) -> None:
+        """スロット [a, b) を1手進める（actions は長さ b-a）。swb-core は GIL を外すので、別スレッドから呼べば推論と重なる。"""
+        b = self.n if b is None else b
+        self.env.step_rl_v4_into(actions, self.obs[a * OBS:b * OBS], self.orc[a * ORC:b * ORC], self.mask[a * A:b * A],
+                                 self.rew[a:b], self.done[a:b], self.dp[a:b], start=a, end=b)
+        e = self.env.errors()
+        err = (np.frombuffer(e, np.uint8) if isinstance(e, (bytes, bytearray)) else np.asarray(e, np.uint8))[a:b]
         if err.any():
             raise RuntimeError(f"swb-core が手を受け付けなかった: スロット {np.flatnonzero(err)[:5].tolist()}、コード {err[err > 0][:5].tolist()}")
 
@@ -247,6 +252,7 @@ def main() -> None:
     ap.add_argument("--envs", type=int, default=4096)
     ap.add_argument("--threads", type=int, default=os.cpu_count())
     ap.add_argument("--horizon", type=int, default=32)
+    ap.add_argument("--pipeline", type=int, default=1, help="1 = 対局（CPU）と推論（GPU）を重ねる / 0 = 順番に")
     ap.add_argument("--minibatch", type=int, default=8192)
     ap.add_argument("--epochs", type=int, default=1)
     ap.add_argument("--lr", type=float, default=1e-4)
@@ -275,6 +281,8 @@ def main() -> None:
     t_start = time.time()
     sc.load_bundle(str((args.core / "data" / "bundle.json").resolve()))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.backends.cuda.matmul.allow_tf32 = True  # L4（Ada）の TF32 で行列積を速く（精度は学習に十分）
+    torch.backends.cudnn.allow_tf32 = True
     args.ckpt.mkdir(parents=True, exist_ok=True)
     (args.ckpt / "pool").mkdir(exist_ok=True)
     rng = random.Random(args.seed)
@@ -337,7 +345,8 @@ def main() -> None:
     b_learn = torch.zeros(T, N, dtype=torch.bool, device=device)
     b_rew = torch.zeros(T, N, device=device)
     b_done = torch.zeros(T, N, device=device)
-    my_seat_t = torch.zeros(N, dtype=torch.long, device=device)
+    stepper = ThreadPoolExecutor(1)
+    counts = {"games": 0}
 
     hist_f = open(args.ckpt / "history.jsonl", "a")
     deadline = t_start + args.max_minutes * 60 if args.max_minutes > 0 else None
@@ -370,48 +379,73 @@ def main() -> None:
         t0 = time.time()
         net.eval()
         # ---------------- ロールアウト
+        # スロットを前半・後半に分け、片方の対局（CPU）を進めている間にもう片方の推論（GPU）をする。
         with torch.no_grad():
-            for t in range(T):
+            H = N // 2 if args.pipeline else N
+            halves = [(0, H), (H, N)] if args.pipeline else [(0, N)]
+
+            def infer(lo: int, hi: int):
                 obs_np, mask_np = arena.views()
-                o = torch.from_numpy(obs_np).to(device, non_blocking=True)
-                m = torch.from_numpy(mask_np).to(device, non_blocking=True).bool()
-                dp = torch.from_numpy(arena.dp.astype(np.int64)).to(device)
-                my_seat_t.copy_(torch.from_numpy(arena.my_seat))
+                o = torch.from_numpy(obs_np[lo:hi]).to(device, non_blocking=True)
+                m = torch.from_numpy(mask_np[lo:hi]).to(device, non_blocking=True).bool()
+                dp = torch.from_numpy(arena.dp[lo:hi].astype(np.int64)).to(device)
+                seat = torch.from_numpy(arena.my_seat[lo:hi]).to(device)
                 logits, v = net(o.float())
                 lg = masked(logits, m)
                 a = sample(lg, gen)
                 # 過去の自分の手番は過去のネットで打つ（その手は学習しない）
-                opp_turn = past_slots & (dp != my_seat_t)
+                opp_turn = past_slots[lo:hi] & (dp != seat)
                 if opp_turn.any():
                     idx = opp_turn.nonzero().squeeze(1)
                     a[idx] = sample(masked(past_net(o[idx].float())[0], m[idx]), gen)
                 learn = ~opp_turn & (m.sum(1) > 1)  # 合法手が1つしかない局面は学習しない
                 if args.learn == "mine":
-                    learn &= dp == my_seat_t
-                b_obs[t], b_mask[t], b_act[t], b_val[t], b_dp[t], b_learn[t] = o, m, a, v, dp, learn
-                b_logp[t] = torch.log_softmax(lg, 1).gather(1, a[:, None]).squeeze(1)
-                acting = arena.dp.astype(np.int64)
-                arena.step(a.cpu().numpy())
-                done = arena.done.astype(bool)
-                b_rew[t] = torch.from_numpy(arena.rew).to(device)
-                b_done[t] = torch.from_numpy(arena.done.astype(np.float32)).to(device)
-                if done.any():
-                    di = np.flatnonzero(done)
+                    learn &= dp == seat
+                logp = torch.log_softmax(lg, 1).gather(1, a[:, None]).squeeze(1)
+                return {"o": o, "m": m, "a": a, "v": v, "dp": dp, "learn": learn, "logp": logp,
+                        "a_np": a.cpu().numpy(), "acting": arena.dp[lo:hi].astype(np.int64)}
+
+            def record(t: int, lo: int, hi: int, r: dict) -> None:
+                b_obs[t, lo:hi], b_mask[t, lo:hi], b_act[t, lo:hi] = r["o"], r["m"], r["a"]
+                b_val[t, lo:hi], b_dp[t, lo:hi], b_learn[t, lo:hi], b_logp[t, lo:hi] = r["v"], r["dp"], r["learn"], r["logp"]
+
+            def after_step(t: int, lo: int, hi: int, acting: np.ndarray) -> None:
+                b_rew[t, lo:hi] = torch.from_numpy(arena.rew[lo:hi]).to(device)
+                b_done[t, lo:hi] = torch.from_numpy(arena.done[lo:hi].astype(np.float32)).to(device)
+                di = np.flatnonzero(arena.done[lo:hi]) + lo
+                if len(di):
                     for i in di:
                         r = arena.rew[i]
                         if r == 0:
                             ep_stats["draws"] += 1
                         else:
-                            winner = acting[i] if r > 0 else 1 - acting[i]
+                            winner = acting[i - lo] if r > 0 else 1 - acting[i - lo]
                             ep_stats["seat0_wins" if winner == 0 else "seat1_wins"] += 1
                     turns = arena.env.terminal_turns()
                     ep_stats["turns"] += [turns[i] for i in di if turns[i] is not None]
-                    games_total += len(di)
-                    games_log += len(di)
+                    counts["games"] += len(di)
                     arena.redeal(di)
+
+            pending = {0: infer(*halves[0])}
+            for t in range(T):
+                for k, (lo, hi) in enumerate(halves):
+                    cur = pending.pop(k)
+                    record(t, lo, hi, cur)
+                    fut = stepper.submit(arena.step, cur["a_np"], lo, hi)
+                    nk = (k + 1) % len(halves)
+                    more = t + 1 < T or nk > k  # この後にまだ打つ手があるか
+                    if len(halves) > 1 and more:
+                        pending[nk] = infer(*halves[nk])  # 対局を進めている間に、もう片方を推論する
+                    fut.result()
+                    after_step(t, lo, hi, cur["acting"])
+                    if len(halves) == 1 and more:
+                        pending[nk] = infer(*halves[nk])
             obs_np, _ = arena.views()
             v_next = net(torch.from_numpy(obs_np).to(device).float())[1]
             dp_next = torch.from_numpy(arena.dp.astype(np.int64)).to(device)
+            games_total += counts["games"]
+            games_log += counts["games"]
+            counts["games"] = 0
 
             # ---------------- GAE（ゼロ和なので、次の手番が相手なら相手の価値の符号を反転してつなぐ）
             adv = torch.zeros(T, N, device=device)

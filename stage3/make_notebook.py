@@ -29,29 +29,33 @@ cells = [
 
 - 段階2の BC の `best.pt` から始め、swb-core の自己対戦で PPO 学習します（Kaggle ポケカAIコンペ上位の設定に合わせています）。
   - 報酬は勝ち負けだけ（+1 / −1）。相手は「今の自分」80%・「過去の自分」20%。相手デッキは SV AiRENA 上位 21 デッキ。
-- `TRAIN_MINUTES` 分たったら保存して止まり、そのあと探索 Bot（Teacher）との対戦で強さを測ります。
+- `TRAIN_MINUTES` 分たったら保存して止まり、そのあと探索 Bot（Teacher）との対戦で強さを測り（12 コアで数分）、**ランタイムを自動で切ります**（コンピューティングユニットの無駄づかいを防ぐ）。
 - すべて Drive の `MyDrive/swb/ppo/<RUN>/` に保存されます。**切れても「すべてのセルを実行」をもう一度押せば続きから**学習します。
 - 進み具合は Drive の `ppo/logs/` のログで外出先からも見られます。
 
-**見るところ**：10 更新ごとの行の「局/秒」と、200 更新ごとの「定点評価」（BC・少し前の自分・ランダムへの勝率）。
+**見るところ**：50 更新ごとの行の「局/秒」（L4 なら 1,500 前後の見込み）と、200 更新ごとの「定点評価」（BC・少し前の自分・ランダムへの勝率）。
 勝率が平らになっても、すぐには止めないでください（上位チームは長い停滞のあとに伸びています）。
 
 **注意**：Colab Pro はタブを閉じたり PC がスリープしたりすると止まります。タブを開いたまま出かけてください。
 """),
     code("""
 # 設定（必要なら変えてから「すべてのセルを実行」）
-RUN = 'nm_v1'            # 学習の名前。設定を大きく変えるときは名前を変える（別フォルダに保存）
+RUN = 'nm_v1'            # 学習の名前。同じ名前なら前回の続きから。設定を大きく変えるときは名前を変える（別フォルダに保存）
 MY_DECK = 'Nightmare-Champ'  # 自分のデッキ（opponent_decks.json の agent 名か nemesis）
-TRAIN_MINUTES = 180      # 今回の学習時間。過ぎたら保存して評価に進む。同じ RUN で実行し直すと続きから
-ENVS = 4096              # 同時対戦数（1位と同じ）。GPU メモリが足りなければ 2048
+TRAIN_MINUTES = 480      # 今回の学習時間（8 時間）。過ぎたら保存して評価に進む。同じ RUN で実行し直すと続きから
+ENVS = 8192              # 同時対戦数。L4（12 コア）では 8,192 で対局と推論を重ねるのが一番速かった（速度スレッドの実測）
 LEARN = 'both'           # 'both' = 自己対戦は両方の席を学習（いろいろなデッキを覚える） / 'mine' = 自分のデッキだけ（特化）
 BC_INIT = ''             # 空なら Drive の bc/ckpt から一番新しい best.pt を自動で使う
-EVAL_PAIRS = 105         # 最後の評価の対局数（先後入れ替えで 2 倍、21 デッキに 5 ペアずつ）
+EVAL_PAIRS = 42          # 最後の評価の対局数（先後入れ替えで 2 倍、21 デッキに 2 ペアずつ）。12 コアで数分
+AUTO_DISCONNECT = True   # 全部終わったらランタイムを切る（結果は Drive に保存済み）
 """),
     code("""
-# 1. マシンの確認
+# 1. マシンの確認（この学習は CPU の対局が律速。L4 なら 12 コア。2 コアのランタイムだと 4 倍ほど遅いので止める）
+import os
 !nproc; free -g | head -2
 !nvidia-smi --query-gpu=name,memory.total --format=csv 2>/dev/null || echo "GPU なし（CPU ランタイム）"
+if os.cpu_count() < 8:
+    raise SystemExit(f'CPU が {os.cpu_count()} コアしかありません。「ランタイム → ランタイムのタイプを変更」で L4 GPU を選び直してください')
 """),
     code("""
 # 2. Google Drive をつなぐ
@@ -103,29 +107,36 @@ else:
     embed(HERE / "eval_ppo.py"),
     md("## A. PPO 学習（`TRAIN_MINUTES` 分）"),
     code("""
-!cd /content && python -B train_ppo.py --core /content/swb-core --init "{BC_INIT}" --ckpt {RUN_DIR} --decks /content/opponent_decks.json --my-deck {MY_DECK} --envs {ENVS} --learn {LEARN} --max-minutes {TRAIN_MINUTES} 2>&1 | grep --line-buffered -v Warning | tee -a {LOGS}/{RUN}_train_{STAMP}.log
+!cd /content && python -B train_ppo.py --core /content/swb-core --init "{BC_INIT}" --ckpt {RUN_DIR} --decks /content/opponent_decks.json --my-deck {MY_DECK} --envs {ENVS} --learn {LEARN} --max-minutes {TRAIN_MINUTES} --log-every 50 2>&1 | grep --line-buffered -v Warning | tee -a {LOGS}/{RUN}_train_{STAMP}.log
 """),
-    md("## B. 評価（探索 Bot とランダムに、21 デッキ・先後入れ替え。PPO 最新・PPO 最高・開始時の BC を同じ対局で比べる）"),
+    md("## B. 評価（探索 Bot に、21 デッキ・先後入れ替え。PPO 最新と開始時の BC を同じ対局で比べる）"),
     code("""
-models = ','.join(f'{RUN_DIR}/{m}' for m in ('policy_latest.pt', 'policy_best.pt', 'anchor.pt') if os.path.exists(f'{RUN_DIR}/{m}'))
-!cd /content && python -B eval_ppo.py --core /content/swb-core --model {models} --my-deck {MY_DECK} --decks /content/opponent_decks.json --pairs {EVAL_PAIRS} --opponents teacher:2:8,random --out /content/eval.json 2>&1 | tee -a {LOGS}/{RUN}_eval_{STAMP}.log
+models = ','.join(f'{RUN_DIR}/{m}' for m in ('policy_latest.pt', 'anchor.pt') if os.path.exists(f'{RUN_DIR}/{m}'))
+!cd /content && python -B eval_ppo.py --core /content/swb-core --model {models} --my-deck {MY_DECK} --decks /content/opponent_decks.json --pairs {EVAL_PAIRS} --opponents teacher:2:8 --out /content/eval.json 2>&1 | tee -a {LOGS}/{RUN}_eval_{STAMP}.log
 """),
     code("""
-# 結果をまとめて Drive に保存し、表示（この出力を貼って返してください）
+# 結果をまとめて Drive に保存し、表示（この出力を貼って返してください）。そのあとランタイムを切る
 import json
-hist = [json.loads(l) for l in open(f'{RUN_DIR}/history.jsonl')]
-evals = [json.loads(l) for l in open(f'{RUN_DIR}/eval.jsonl')] if os.path.exists(f'{RUN_DIR}/eval.jsonl') else []
-ev = json.load(open('/content/eval.json'))
-name = {'policy_latest.pt': 'ppo_latest', 'policy_best.pt': 'ppo_best', 'anchor.pt': 'bc'}
-summary = {'run': RUN, 'updates': hist[-1]['update'], 'games': hist[-1]['games'], 'samples': hist[-1]['samples'],
-           'last': {k: round(hist[-1][k], 4) for k in ('ent', 'kl', 'clipfrac', 'explained_var')},
-           'checkpoints': [{'update': e['update'], 'vs_bc': e['vs_bc']['win_rate'], 'vs_past': e.get('vs_past', {}).get('win_rate'),
-                            'vs_random': e['vs_random']['win_rate']} for e in evals[-8:]],
-           'vs_teacher': {name[os.path.basename(m)]: r['teacher:2:8']['win_rate'] for m, r in ev['models'].items()},
-           'vs_random': {name[os.path.basename(m)]: r['random']['win_rate'] for m, r in ev['models'].items()}}
-path = f"{SWB}/results/stage3_{RUN}_{STAMP}.json"
-json.dump({'summary': summary, 'eval': ev, 'evals': evals}, open(path, 'w'), indent=2, ensure_ascii=False)
-print(path); print(json.dumps(summary, indent=1, ensure_ascii=False))
+try:
+    hist = [json.loads(l) for l in open(f'{RUN_DIR}/history.jsonl')]
+    evals = [json.loads(l) for l in open(f'{RUN_DIR}/eval.jsonl')] if os.path.exists(f'{RUN_DIR}/eval.jsonl') else []
+    ev = json.load(open('/content/eval.json')) if os.path.exists('/content/eval.json') else {'models': {}}
+    name = {'policy_latest.pt': 'ppo_latest', 'policy_best.pt': 'ppo_best', 'anchor.pt': 'bc'}
+    summary = {'run': RUN, 'updates': hist[-1]['update'], 'games': hist[-1]['games'], 'samples': hist[-1]['samples'],
+               'last': {k: round(hist[-1][k], 4) for k in ('ent', 'kl', 'clipfrac', 'explained_var')},
+               'checkpoints': [{'update': e['update'], 'vs_bc': e['vs_bc']['win_rate'], 'vs_past': e.get('vs_past', {}).get('win_rate'),
+                                'vs_random': e['vs_random']['win_rate']} for e in evals[-8:]],
+               'vs_teacher': {name[os.path.basename(m)]: r['teacher:2:8']['win_rate'] for m, r in ev['models'].items()},
+               'vs_teacher_by_class': {name[os.path.basename(m)]: r['teacher:2:8']['by_class'] for m, r in ev['models'].items()}}
+    path = f"{SWB}/results/stage3_{RUN}_{STAMP}.json"
+    json.dump({'summary': summary, 'eval': ev, 'evals': evals}, open(path, 'w'), indent=2, ensure_ascii=False)
+    print(path); print(json.dumps(summary, indent=1, ensure_ascii=False))
+finally:
+    if AUTO_DISCONNECT:
+        from google.colab import runtime
+        drive.flush_and_unmount()
+        print('ランタイムを切ります（結果は Drive に保存済み）')
+        runtime.unassign()
 """),
 ]
 
