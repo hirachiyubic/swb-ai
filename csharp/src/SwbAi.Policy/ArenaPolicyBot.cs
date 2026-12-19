@@ -95,6 +95,16 @@ public sealed class ArenaPolicyBot(PolicyModel model, CardDb cards, Action<strin
             };
             if (same) return i;
         }
+        // AiRENA は手札の同じカード（同じコスト）を1件にまとめて合法手に出すので、別の手札位置でも同じカードなら同じ手とみなす
+        if (c.CardId != 0 && c.Kind is not (ActKind.EndTurn or ActKind.AttackFollower or ActKind.AttackLeader or ActKind.Mulligan or ActKind.Choose or ActKind.ExtraPp))
+        {
+            for (int pass = 0; pass < 2; pass++)
+                for (int i = 0; i < pool.Count; i++)
+                {
+                    var p = pool[i];
+                    if (p.Kind == c.Kind && p.CardId == c.CardId && (pass == 1 || p.Cost == c.Cost)) return i;
+                }
+        }
         return -1;
     }
 }

@@ -75,6 +75,21 @@ public class PolicyTests
         Assert.Equal(-1, ArenaPolicyBot.IndexOf(pool, new Candidate(ActKind.ExtraPp)));
     }
 
+    [Fact]
+    public void IndexOf_MapsDuplicateHandCardToTheListedCopy()
+    {
+        // AiRENA は同じカードの2枚目（手札位置3）を合法手に出さない
+        var pool = new List<Candidate>
+        {
+            new(ActKind.EndTurn),
+            new(ActKind.Play, 0, CardId: 42, Cost: 2),
+            new(ActKind.Play, 1, CardId: 7, Cost: 3),
+        };
+        Assert.Equal(1, ArenaPolicyBot.IndexOf(pool, new Candidate(ActKind.Play, 3, CardId: 42, Cost: 2)));
+        Assert.Equal(-1, ArenaPolicyBot.IndexOf(pool, new Candidate(ActKind.Play, 3, CardId: 99, Cost: 2)));
+        Assert.Equal(-1, ArenaPolicyBot.IndexOf(pool, new Candidate(ActKind.PlayEnhanced, 3, CardId: 42, Cost: 2)));
+    }
+
     [Theory]
     [InlineData("arena_state_sim.json")]
     [InlineData("arena_state_main.json")]
