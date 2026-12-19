@@ -49,7 +49,9 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             {
                 try
                 {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
                     int i = Search(state, pool, opt);
+                    if (sw.Elapsed.TotalSeconds > 10) _log($"  探索に {sw.Elapsed.TotalSeconds:F0}秒かかりました");
                     if (i >= 0)
                     {
                         SearchMoves++;

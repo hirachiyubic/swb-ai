@@ -74,16 +74,29 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
     {
         var state = await client.GetStateAsync(gameId, ct);
         int idle = 0;
+        var waitSince = DateTime.UtcNow;
+        var lastWaitLog = DateTime.UtcNow;
         while (state.Status != "finished")
         {
             ct.ThrowIfCancellationRequested();
             if (!state.IsYourTurn)
             {
+                // 相手の手番が長いときは、何を待っているか分かるように1分ごとに状態を残す
+                if (DateTime.UtcNow - lastWaitLog > TimeSpan.FromSeconds(60))
+                {
+                    lastWaitLog = DateTime.UtcNow;
+                    _log($"  待機 {(int)(DateTime.UtcNow - waitSince).TotalSeconds}秒: seq={state.Seq} phase={state.Phase} current={state.Battle.Current} " +
+                         $"turns={state.Battle.TotalTurns} isYourTurn={state.IsYourTurn} legal={state.LegalActions.Count}");
+                }
                 await Delay(_opt.StatePollInterval, ct);
                 state = await client.GetStateAsync(gameId, ct);
                 continue;
             }
+            waitSince = lastWaitLog = DateTime.UtcNow;
+            var t0 = DateTime.UtcNow;
             var next = await ActOnceAsync(gameId, state, ct);
+            var took = DateTime.UtcNow - t0;
+            if (took > TimeSpan.FromSeconds(30)) _log($"  1手に {(int)took.TotalSeconds}秒かかりました（seq={state.Seq}）");
             if (next.Seq == state.Seq && next.IsYourTurn && next.Status != "finished")
             {
                 // 何も通らなかった。詰まり防止に少し待って取り直す
