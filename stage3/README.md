@@ -20,7 +20,7 @@ Colab と同じ学習を Kaggle で回す。「Save Version → Save & Run All�
 | 1 回の長さ | `TRAIN_MINUTES`（既定 8 時間） | セッション上限 12 時間から自動（準備と最後の評価・保存に 45 分残す）。GPU は週 30 時間 |
 | 同時対戦 | 8,192 | CPU コア数 × 1,024（4 コアで 4,096） |
 | 続きの置き場 | Drive `swb/ppo/<RUN>/` | Kaggle Dataset（`CKPT_DATASET`）。Secret の `KAGGLE_API_TOKEN` があれば始めに最新版を読み、終わりに新しいバージョンを上げる。無ければ入力（Add Input）から探し、結果はバージョンの出力 `ppo/<RUN>/` に残る |
-| 進み具合 | Drive の `ppo/logs/` | ntfy（`NTFY_TOPIC`）に開始・1 時間ごと・終了・失敗を通知。出力の `status.txt` にも書く |
+| 進み具合 | ntfy（同じ宛先）と Drive の `ppo/logs/` | ntfy（`NTFY_TOPIC`）に開始・1 時間ごと・終了・失敗を通知。出力の `status.txt` にも書く |
 
 始める場所は次の順に探す：`last.pt`（完全な続き）→ `policy_latest.pt`（PPO の方策だけ。`train_ppo.py --init` が更新回数・局数を引き継ぎ、最適化の状態は作り直してウォームアップする）→ BC の `best.pt`。
 `anchor.pt`（開始時の BC）か BC の `best.pt` も一緒に置くと、定点評価の「BC に」が Colab のときと同じ基準のまま続く（無いと開始時の方策が基準になる）。
