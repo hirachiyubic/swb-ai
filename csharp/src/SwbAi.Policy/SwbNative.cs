@@ -87,6 +87,24 @@ public static partial class SwbNative
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int swb_teacher_set_param(IntPtr t, string name, float value);
 
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_set_value_fn(IntPtr t, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, float*, int> f, IntPtr ctx, float alpha);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    private static unsafe int ValueCallback(IntPtr ctx, byte* obs, int n, float* output)
+    {
+        try
+        {
+            var model = (PolicyModel)GCHandle.FromIntPtr(ctx).Target!;
+            model.Values(obs, n, output);
+            return 0;
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
     public static string Version => Marshal.PtrToStringUTF8(swb_version()) ?? "";
 
     /// <summary>swb-core のルールデータ（data/swb_bundle.json）を読む。プロセスで1回だけ実際に読む。</summary>
@@ -202,6 +220,20 @@ public static partial class SwbNative
                 if (swb_teacher_set_param(_h, name, value) != 0) throw new SwbNativeException(TakeError());
         }
 
+        private GCHandle _model;
+
+        /// <summary>探索の葉の評価を、モデルの価値出力（勝ち負け予測）に差し替える。alpha は価値の重み（残りは手書き評価）。</summary>
+        public unsafe void SetValueModel(PolicyModel model, float alpha = 1f)
+        {
+            lock (Gate)
+            {
+                if (_model.IsAllocated) _model.Free();
+                _model = GCHandle.Alloc(model);
+                if (swb_teacher_set_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_model), alpha) != 0)
+                    throw new SwbNativeException(TakeError());
+            }
+        }
+
         /// <summary>局面 env で選ぶ行動番号（局面は進めない）。</summary>
         public int Act(Env env)
         {
@@ -217,6 +249,7 @@ public static partial class SwbNative
         {
             if (_h != IntPtr.Zero) swb_teacher_free(_h);
             _h = IntPtr.Zero;
+            if (_model.IsAllocated) _model.Free();
         }
     }
 

@@ -16,7 +16,8 @@ use swb_core::search::live;
 use swb_core::env::Env;
 use swb_core::search::arena::TurnMemory;
 use swb_core::search::determinize::Belief;
-use swb_core::search::eval::{Heuristic, Weights};
+use swb_core::search::eval::{EvalPosition, Evaluator, Heuristic, Weights};
+use swb_core::engine::Engine;
 use swb_core::search::plan::PlanCfg;
 use swb_core::search::teacher::{analyze_with, make_pool, LineCache, TeacherCfg};
 use std::collections::HashMap;
@@ -212,10 +213,78 @@ unsafe fn eval_env(env: &mut Env, obs_out: *mut u8, mask_out: *mut u8) -> Result
 
 // ---- 探索 Bot（swb-core 付属の教師） ----
 
+/// 葉の局面の価値をホスト（C# の ONNX など）に問い合わせるコールバック。
+/// obs は n 行 × 1792 バイト（V4 観測、手番側の視点）。out に n 個の価値（手番側から見た -1〜1）を書き、成功で 0 を返す。
+pub type ValueFn = extern "C" fn(ctx: *mut std::ffi::c_void, obs: *const u8, n: i32, out: *mut f32) -> i32;
+
+struct CallbackEval {
+    f: ValueFn,
+    ctx: usize,
+    alpha: f32,
+    heur: Heuristic,
+    failed: std::sync::atomic::AtomicBool,
+}
+
+// 探索は threads=1 で回すので、コールバックは常に呼び出し元のスレッドから呼ばれる
+unsafe impl Sync for CallbackEval {}
+
+impl Evaluator for CallbackEval {
+    fn cancelled(&self) -> bool {
+        self.failed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn eval_batch(&self, items: &[(&Engine, i64)], out: &mut [f32]) {
+        self.heur.eval_batch(items, out)
+    }
+    fn eval_leaves(&self, items: &[(&Engine, i64)], out: &mut [f32]) {
+        let ps: Vec<_> = items.iter().map(|(e, me)| EvalPosition::first_page(e, *me)).collect();
+        self.eval_positions(&ps, out, true)
+    }
+    fn eval_positions(&self, items: &[EvalPosition<'_>], out: &mut [f32], leaves: bool) {
+        if !leaves {
+            return self.heur.eval_positions(items, out, false);
+        }
+        let n = items.len();
+        if n == 0 {
+            return;
+        }
+        let osz = swb_core::obs_v4::OBS_V4_SIZE;
+        let mut buf = vec![0u8; n * osz];
+        let mut flips = Vec::with_capacity(n);
+        for (p, dst) in items.iter().zip(buf.chunks_exact_mut(osz)) {
+            match p.encode_value(dst) {
+                Ok(f) => flips.push(f),
+                Err(_) => {
+                    self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    out.fill(f32::NAN);
+                    return;
+                }
+            }
+        }
+        let mut heur = vec![0f32; n];
+        if self.alpha < 1.0 {
+            self.heur.eval_positions(items, &mut heur, true);
+        }
+        let mut vals = vec![0f32; n];
+        if (self.f)(self.ctx as *mut std::ffi::c_void, buf.as_ptr(), n as i32, vals.as_mut_ptr()) != 0 {
+            self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            out.fill(f32::NAN);
+            return;
+        }
+        for j in 0..n {
+            let v = if flips[j] { -vals[j] } else { vals[j] };
+            out[j] = self.alpha * v + (1.0 - self.alpha) * heur[j];
+        }
+    }
+    fn win_value(&self) -> f32 {
+        1.0
+    }
+}
+
 pub struct TeacherHandle {
     cfg: TeacherCfg,
     belief: Arc<Belief>,
     ev: Heuristic,
+    net: Option<CallbackEval>,
     memory: TurnMemory,
     lines: LineCache,
     seed: u64,
@@ -268,6 +337,7 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             cfg,
             belief: Arc::new(Belief::Pool(HashMap::new())),
             ev: Heuristic { w: Weights::default() },
+            net: None,
             memory: TurnMemory::default(),
             lines: LineCache::default(),
             seed,
@@ -330,6 +400,27 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
     })
 }
 
+/// 探索の葉の評価をコールバックの価値に差し替える（alpha: 価値の重み、1 で価値だけ、残りは手書き評価）。f を NULL にすると手書き評価に戻す。
+/// 手書き評価の重み（swb_teacher_set_param）は呼ぶ前に設定しておく。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_value_fn(t: *mut TeacherHandle, f: Option<ValueFn>, ctx: *mut std::ffi::c_void, alpha: f32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        if !alpha.is_finite() {
+            return Err("alpha must be finite".into());
+        }
+        t.net = f.map(|f| CallbackEval {
+            f,
+            ctx: ctx as usize,
+            alpha: alpha.clamp(0.0, 1.0),
+            heur: Heuristic { w: t.ev.w.clone() },
+            failed: std::sync::atomic::AtomicBool::new(false),
+        });
+        t.lines.invalidate();
+        Ok(0)
+    })
+}
+
 /// 探索して手を選ぶ。戻り値は行動番号（0..112）、失敗で -1。局面は進めない。
 #[no_mangle]
 pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -> i32 {
@@ -344,7 +435,16 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         }
         let seed = t.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ t.calls.wrapping_add(1);
         let visited = t.memory.visit(env);
-        let out = analyze_with(env, &t.cfg, &t.belief, &t.ev, seed, &visited);
+        let ev: &dyn Evaluator = match &t.net {
+            Some(n) => n,
+            None => &t.ev,
+        };
+        let out = analyze_with(env, &t.cfg, &t.belief, ev, seed, &visited);
+        if let Some(n) = &t.net {
+            if n.failed.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                return Err("value callback failed".into());
+            }
+        }
         if let Some(e) = out.error() {
             return Err(e.to_string());
         }

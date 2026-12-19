@@ -27,5 +27,21 @@ public sealed class PolicyModel : IDisposable
         return r.First().AsEnumerable<float>().ToArray();
     }
 
+    /// <summary>n 局面ぶんの V4 観測（n×1792 バイト）から、手番側から見た価値（-1〜1）を返す。</summary>
+    public unsafe void Values(byte* obs, int n, float* output)
+    {
+        int size = SwbNative.ObsSize;
+        var x = new DenseTensor<float>([n, size]);
+        var span = x.Buffer.Span;
+        for (int i = 0; i < n * size; i++) span[i] = obs[i];
+        using var r = _session.Run([NamedOnnxValue.CreateFromTensor("obs", x)], ["value"]);
+        int k = 0;
+        foreach (float v in r.First().AsEnumerable<float>())
+        {
+            if (k >= n) break;
+            output[k++] = v;
+        }
+    }
+
     public void Dispose() => _session.Dispose();
 }

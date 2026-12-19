@@ -31,7 +31,9 @@ IBot MakeTeacher()
     bool quiet = opts.Command == "stdio" && !opts.Has("verbose");
     Action<string>? log = quiet ? null : msg => Console.Error.WriteLine(msg);
     return new ArenaTeacherBot(cards, opts.Int("worlds") ?? 2, opts.Int("beam") ?? 8, (ulong)(opts.Int("seed") ?? 0), log,
-        ParseWeights(opts.GetOrNull("weights")));
+        ParseWeights(opts.GetOrNull("weights")),
+        opts.GetOrNull("value-model") is { } vm ? new PolicyModel(vm) : null,
+        float.Parse(opts.Get("value-alpha", "1"), System.Globalization.CultureInfo.InvariantCulture));
 }
 
 // --weights hand_power=0.15,hand_card=1.3（none で swb-core の既定値、省略で調整済みの値）
@@ -144,6 +146,7 @@ try
                   agents                                    自分のエージェント一覧（SVA_USER_KEY）
                   play   [--games N] [--room KEY] [--bot rule|random|policy|teacher] [--model bc_policy.onnx]
                          [--worlds 2 --beam 8 --weights hand_power=0.15,...]   teacher の強さと評価の重み
+                         [--value-model ppo_policy.onnx --value-alpha 1]       teacher の盤面評価をモデルの勝ち負け予測に
                                                             SV AiRENA で対局（SVA_API_KEY）
                   selfplay [--games N] [--agents 1,2] [--bot-a rule] [--bot-b rule] [--room KEY] [--log-dir results]
                                                             自分のエージェント2体をルームマッチで連続対戦（SVA_USER_KEY）
