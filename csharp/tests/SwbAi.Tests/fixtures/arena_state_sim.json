@@ -1,0 +1,999 @@
+{
+ "gameId": "00000000-0000-0000-0000-000000000000",
+ "status": "playing",
+ "phase": "playing",
+ "seq": 22,
+ "yourSeat": 0,
+ "isYourTurn": true,
+ "battle": {
+  "first": {
+   "isSecond": false,
+   "life": 20,
+   "maxLife": 20,
+   "maxPp": 5,
+   "pp": 5,
+   "turnCount": 5,
+   "ep": 2,
+   "sep": 2,
+   "evolvedThisTurn": false,
+   "extraPpEarlyUsed": false,
+   "extraPpLateUsed": false,
+   "extraPpUsedThisTurn": false,
+   "extraPpSpentThisTurn": false,
+   "attackedLeaderThisTurn": false,
+   "attackedLeaderPrevTurn": true,
+   "combo": 0,
+   "rally": 2,
+   "handCount": 8,
+   "deckCount": 29,
+   "graveyardCount": 3,
+   "banishedCount": 0,
+   "destroyedCountAtTurnStart": 1,
+   "initialDeck": [
+    {
+     "cardId": 10503210,
+     "form": "base"
+    },
+    {
+     "cardId": 10503210,
+     "form": "base"
+    },
+    {
+     "cardId": 10503210,
+     "form": "base"
+    },
+    {
+     "cardId": 10573310,
+     "form": "base"
+    },
+    {
+     "cardId": 10573310,
+     "form": "base"
+    },
+    {
+     "cardId": 10573310,
+     "form": "base"
+    },
+    {
+     "cardId": 10574120,
+     "form": "base"
+    },
+    {
+     "cardId": 10574120,
+     "form": "base"
+    },
+    {
+     "cardId": 10574120,
+     "form": "base"
+    },
+    {
+     "cardId": 10874110,
+     "form": "base"
+    },
+    {
+     "cardId": 10874110,
+     "form": "base"
+    },
+    {
+     "cardId": 10874120,
+     "form": "base"
+    },
+    {
+     "cardId": 10874120,
+     "form": "base"
+    },
+    {
+     "cardId": 10874120,
+     "form": "base"
+    },
+    {
+     "cardId": 10974120,
+     "form": "base"
+    },
+    {
+     "cardId": 10974120,
+     "form": "base"
+    },
+    {
+     "cardId": 11002110,
+     "form": "base"
+    },
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11071110,
+     "form": "base"
+    },
+    {
+     "cardId": 11071110,
+     "form": "base"
+    },
+    {
+     "cardId": 11071110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 11072310,
+     "form": "base"
+    },
+    {
+     "cardId": 11072310,
+     "form": "base"
+    },
+    {
+     "cardId": 11073110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11074110,
+     "form": "base"
+    },
+    {
+     "cardId": 11074110,
+     "form": "base"
+    },
+    {
+     "cardId": 11074110,
+     "form": "base"
+    },
+    {
+     "cardId": 11074120,
+     "form": "base"
+    },
+    {
+     "cardId": 11074120,
+     "form": "base"
+    },
+    {
+     "cardId": 11074120,
+     "form": "base"
+    }
+   ],
+   "destroyedFollowers": [
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 10503210,
+     "form": "base"
+    }
+   ],
+   "publicSpent": [
+    {
+     "cardId": 10503210,
+     "form": "base"
+    },
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11072110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11074120,
+     "form": "base"
+    }
+   ],
+   "board": [
+    {
+     "type": "follower",
+     "card": {
+      "cardId": 11074120,
+      "form": "base"
+     },
+     "attack": 2,
+     "maxDefense": 1,
+     "damage": 0,
+     "isEvolved": false,
+     "isSuperEvolved": false,
+     "playedThisTurn": false,
+     "attacksThisTurn": 0,
+     "cantAttack": false,
+     "keywords": 6,
+     "abilitiesLost": false,
+     "lastWordLost": false
+    },
+    {
+     "type": "amulet",
+     "card": {
+      "cardId": 11003210,
+      "form": "base"
+     },
+     "countdown": null,
+     "stackCount": 0,
+     "actedThisTurn": false,
+     "keywords": 0
+    }
+   ],
+   "crests": [],
+   "hand": [
+    {
+     "card": {
+      "cardId": 11003210,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": 0,
+     "tempCostDelta": 0,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0
+    },
+    {
+     "card": {
+      "cardId": 11073110,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": 0,
+     "tempCostDelta": 0,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0
+    },
+    {
+     "card": {
+      "cardId": 10974120,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": 0,
+     "tempCostDelta": 0,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0
+    },
+    {
+     "card": {
+      "cardId": 90001210,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": 0,
+     "tempCostDelta": 0,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0
+    },
+    {
+     "card": {
+      "cardId": 90001210,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": 0,
+     "tempCostDelta": 0,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0
+    },
+    {
+     "card": {
+      "cardId": 10503210,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": 0,
+     "tempCostDelta": 0,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0
+    },
+    {
+     "card": {
+      "cardId": 11002110,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": 0,
+     "tempCostDelta": 0,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0
+    },
+    {
+     "card": {
+      "cardId": 10874120,
+      "form": "base"
+     },
+     "boosts": 0,
+     "costModifier": 0,
+     "tempCostDelta": 0,
+     "atkMod": 0,
+     "defMod": 0,
+     "kwMod": 0
+    }
+   ],
+   "deck": [
+    {
+     "card": {
+      "cardId": 10503210,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10573310,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10573310,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10573310,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10574120,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10574120,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10574120,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10874110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10874110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10874120,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10874120,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 10974120,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11003210,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11071110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11071110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11071110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11072110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11072110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11072310,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11072310,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11073110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11073110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11073310,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11073310,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11074110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11074110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11074110,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11074120,
+      "form": "base"
+     }
+    },
+    {
+     "card": {
+      "cardId": 11074120,
+      "form": "base"
+     }
+    }
+   ]
+  },
+  "second": {
+   "isSecond": true,
+   "life": 20,
+   "maxLife": 20,
+   "maxPp": 4,
+   "pp": 0,
+   "turnCount": 4,
+   "ep": 1,
+   "sep": 2,
+   "evolvedThisTurn": true,
+   "extraPpEarlyUsed": true,
+   "extraPpLateUsed": false,
+   "extraPpUsedThisTurn": false,
+   "extraPpSpentThisTurn": false,
+   "attackedLeaderThisTurn": false,
+   "attackedLeaderPrevTurn": false,
+   "combo": 0,
+   "rally": 1,
+   "handCount": 5,
+   "deckCount": 31,
+   "graveyardCount": 3,
+   "banishedCount": 0,
+   "destroyedCountAtTurnStart": 1,
+   "initialDeck": [],
+   "destroyedFollowers": [
+    {
+     "cardId": 11003210,
+     "form": "base"
+    }
+   ],
+   "publicSpent": [
+    {
+     "cardId": 11003210,
+     "form": "base"
+    },
+    {
+     "cardId": 11071110,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    },
+    {
+     "cardId": 11073310,
+     "form": "base"
+    }
+   ],
+   "board": [
+    {
+     "type": "follower",
+     "card": {
+      "cardId": 11071110,
+      "form": "base"
+     },
+     "attack": 4,
+     "maxDefense": 4,
+     "damage": 1,
+     "isEvolved": true,
+     "isSuperEvolved": false,
+     "playedThisTurn": true,
+     "attacksThisTurn": 1,
+     "cantAttack": false,
+     "keywords": 1,
+     "abilitiesLost": false,
+     "lastWordLost": false
+    }
+   ],
+   "crests": []
+  },
+  "current": 0,
+  "totalTurns": 9,
+  "turnLimit": 80,
+  "winner": null,
+  "isDraw": false,
+  "isBothLose": false
+ },
+ "legalActions": [
+  {
+   "actionType": "end_turn",
+   "moveKind": null,
+   "index": null,
+   "cardId": null,
+   "target": null,
+   "targetCardId": null,
+   "choices": null,
+   "label": "end_turn"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Play",
+   "index": 0,
+   "cardId": 11003210,
+   "target": null,
+   "targetCardId": null,
+   "choices": null,
+   "label": "play"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Play",
+   "index": 3,
+   "cardId": 90001210,
+   "target": null,
+   "targetCardId": null,
+   "choices": null,
+   "label": "play"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Play",
+   "index": 4,
+   "cardId": 90001210,
+   "target": null,
+   "targetCardId": null,
+   "choices": null,
+   "label": "play"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Play",
+   "index": 5,
+   "cardId": 10503210,
+   "target": null,
+   "targetCardId": null,
+   "choices": null,
+   "label": "play"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Play",
+   "index": 6,
+   "cardId": 11002110,
+   "target": null,
+   "targetCardId": null,
+   "choices": null,
+   "label": "play"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Play",
+   "index": 7,
+   "cardId": 10874120,
+   "target": null,
+   "targetCardId": null,
+   "choices": null,
+   "label": "play"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Attack",
+   "index": 0,
+   "cardId": 11074120,
+   "target": 0,
+   "targetCardId": 11071110,
+   "choices": null,
+   "label": "attack"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Evolve",
+   "index": 0,
+   "cardId": 11074120,
+   "target": null,
+   "targetCardId": null,
+   "choices": null,
+   "label": "evolve"
+  },
+  {
+   "actionType": "move",
+   "moveKind": "Act",
+   "index": 1,
+   "cardId": 11003210,
+   "target": null,
+   "targetCardId": null,
+   "choices": null,
+   "label": "activate"
+  }
+ ],
+ "rulesVersion": 20,
+ "actionHistory": [
+  {
+   "seq": 0,
+   "totalTurns": 0,
+   "playerTurnCount": 1,
+   "seat": 0,
+   "actionType": "move",
+   "moveKind": "Play",
+   "card": {
+    "cardId": 11073310,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "play"
+  },
+  {
+   "seq": 1,
+   "totalTurns": 0,
+   "playerTurnCount": 1,
+   "seat": 0,
+   "actionType": "end_turn",
+   "moveKind": null,
+   "card": null,
+   "targetCard": null,
+   "description": "end_turn"
+  },
+  {
+   "seq": 2,
+   "totalTurns": 1,
+   "playerTurnCount": 1,
+   "seat": 1,
+   "actionType": "move",
+   "moveKind": "Play",
+   "card": {
+    "cardId": 11003210,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "play"
+  },
+  {
+   "seq": 3,
+   "totalTurns": 1,
+   "playerTurnCount": 1,
+   "seat": 1,
+   "actionType": "move",
+   "moveKind": "ExtraPp",
+   "card": null,
+   "targetCard": null,
+   "description": "use_extra_pp"
+  },
+  {
+   "seq": 4,
+   "totalTurns": 1,
+   "playerTurnCount": 1,
+   "seat": 1,
+   "actionType": "move",
+   "moveKind": "Play",
+   "card": {
+    "cardId": 11073310,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "play"
+  },
+  {
+   "seq": 5,
+   "totalTurns": 1,
+   "playerTurnCount": 1,
+   "seat": 1,
+   "actionType": "end_turn",
+   "moveKind": null,
+   "card": null,
+   "targetCard": null,
+   "description": "end_turn"
+  },
+  {
+   "seq": 6,
+   "totalTurns": 2,
+   "playerTurnCount": 2,
+   "seat": 0,
+   "actionType": "move",
+   "moveKind": "Play",
+   "card": {
+    "cardId": 10503210,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "play"
+  },
+  {
+   "seq": 7,
+   "totalTurns": 2,
+   "playerTurnCount": 2,
+   "seat": 0,
+   "actionType": "end_turn",
+   "moveKind": null,
+   "card": null,
+   "targetCard": null,
+   "description": "end_turn"
+  },
+  {
+   "seq": 8,
+   "totalTurns": 3,
+   "playerTurnCount": 2,
+   "seat": 1,
+   "actionType": "end_turn",
+   "moveKind": null,
+   "card": null,
+   "targetCard": null,
+   "description": "end_turn"
+  },
+  {
+   "seq": 9,
+   "totalTurns": 4,
+   "playerTurnCount": 3,
+   "seat": 0,
+   "actionType": "move",
+   "moveKind": "Play",
+   "card": {
+    "cardId": 11074120,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "play"
+  },
+  {
+   "seq": 10,
+   "totalTurns": 4,
+   "playerTurnCount": 3,
+   "seat": 0,
+   "actionType": "end_turn",
+   "moveKind": null,
+   "card": null,
+   "targetCard": null,
+   "description": "end_turn"
+  },
+  {
+   "seq": 11,
+   "totalTurns": 5,
+   "playerTurnCount": 3,
+   "seat": 1,
+   "actionType": "end_turn",
+   "moveKind": null,
+   "card": null,
+   "targetCard": null,
+   "description": "end_turn"
+  },
+  {
+   "seq": 12,
+   "totalTurns": 6,
+   "playerTurnCount": 4,
+   "seat": 0,
+   "actionType": "move",
+   "moveKind": "Play",
+   "card": {
+    "cardId": 11072110,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "play"
+  },
+  {
+   "seq": 13,
+   "totalTurns": 6,
+   "playerTurnCount": 4,
+   "seat": 0,
+   "actionType": "move",
+   "moveKind": "Play",
+   "card": {
+    "cardId": 11003210,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "play"
+  },
+  {
+   "seq": 14,
+   "totalTurns": 6,
+   "playerTurnCount": 4,
+   "seat": 0,
+   "actionType": "move",
+   "moveKind": "AttackLeader",
+   "card": {
+    "cardId": 11074120,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "attack"
+  },
+  {
+   "seq": 15,
+   "totalTurns": 6,
+   "playerTurnCount": 4,
+   "seat": 0,
+   "actionType": "end_turn",
+   "moveKind": null,
+   "card": null,
+   "targetCard": null,
+   "description": "end_turn"
+  },
+  {
+   "seq": 16,
+   "totalTurns": 7,
+   "playerTurnCount": 4,
+   "seat": 1,
+   "actionType": "move",
+   "moveKind": "Play",
+   "card": {
+    "cardId": 11073310,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "play"
+  },
+  {
+   "seq": 17,
+   "totalTurns": 7,
+   "playerTurnCount": 4,
+   "seat": 1,
+   "actionType": "move",
+   "moveKind": "Act",
+   "card": {
+    "cardId": 11003210,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "activate"
+  },
+  {
+   "seq": 18,
+   "totalTurns": 7,
+   "playerTurnCount": 4,
+   "seat": 1,
+   "actionType": "move",
+   "moveKind": "Play",
+   "card": {
+    "cardId": 11071110,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "play"
+  },
+  {
+   "seq": 19,
+   "totalTurns": 7,
+   "playerTurnCount": 4,
+   "seat": 1,
+   "actionType": "move",
+   "moveKind": "Evolve",
+   "card": {
+    "cardId": 11071110,
+    "form": "base"
+   },
+   "targetCard": null,
+   "description": "evolve"
+  },
+  {
+   "seq": 20,
+   "totalTurns": 7,
+   "playerTurnCount": 4,
+   "seat": 1,
+   "actionType": "move",
+   "moveKind": "Attack",
+   "card": {
+    "cardId": 11071110,
+    "form": "base"
+   },
+   "targetCard": {
+    "cardId": 11072110,
+    "form": "base"
+   },
+   "description": "attack"
+  },
+  {
+   "seq": 21,
+   "totalTurns": 7,
+   "playerTurnCount": 4,
+   "seat": 1,
+   "actionType": "end_turn",
+   "moveKind": null,
+   "card": null,
+   "targetCard": null,
+   "description": "end_turn"
+  }
+ ]
+}

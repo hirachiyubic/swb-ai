@@ -1,0 +1,151 @@
+# C# 側（段階1：ルールベース Bot と SV AiRENA 接続）
+
+.NET 8。`dotnet test` で単体テスト（30件）が通ることを確認済み。
+
+| プロジェクト | 中身 |
+| --- | --- |
+| `src/SwbAi.Core` | 局面モデル（`GameView` / `Candidate`）、`RuleBot`・`RandomBot`、カード表、swb-core の JSON からの変換 |
+| `src/SwbAi.Arena` | SV AiRENA API クライアント、state ⇔ Bot 入力の変換、対局ループ（`ArenaRunner`） |
+| `src/SwbAi.Cli` | コマンド `swbai`（setup / agents / play / stdio） |
+| `tests/SwbAi.Tests` | xUnit。SV AiRENA は偽サーバーで、swb-core は実際に採取したメッセージで検証 |
+
+## ルールベース Bot の手順
+
+1手ごとに局面と合法手だけを見て、次の優先順で決めます（状態は持たない）。
+
+1. マリガン：コスト3以下を残し、4以上を返す
+2. リーサル：顔を殴れるフォロワーの合計打点が相手体力以上なら顔。足りなければ疾走の展開か進化（+2/+2、超進化 +3/+3）で届くか確かめる
+3. 展開：手札1枚につき1つの出し方（通常・エンハンス・アクセラレート・結晶）を選び、PP 内で使うコストの合計が最大になる組を探して、重いカードから出す
+4. 進化：有利交換が増えるフォロワーを優先して進化。超進化は進化より後回し
+5. 攻撃：一方的に取れる交換（守護・脅威度の高い相手を優先）＞ 顔。相手体力8以下では顔を重く見る
+6. アミュレットの起動 → ターン終了。融合は使わない
+7. 効果の対象：相手フォロワーなら脅威度が最大のもの、手札なら最も軽いもの。SV AiRENA は候補を番号でしか返さないので、`data/choice_hints.json`（`selfplay/make_choice_hints.py` で swb-core から作る「カードと行動ごとの選択対象の種類」）を見て候補を盤面・手札から組み立てる。表にないカード（誠心なる尽小花など対象が混在するもの）や候補数が合わないときは先頭を選ぶ
+
+swb-core のネメシス40枚ミラーでの成績（2026-12-17、`selfplay/harness.py`、先後入れ替え）：
+
+| 対戦 | 局数 | 勝率 | 先攻での勝ち / 後攻での勝ち |
+| --- | --- | --- | --- |
+| RuleBot 対 ランダム | 1,000 | 99.1% | 495 / 496 |
+| RuleBot 対 RuleBot | 400 | 50.0% | 104 / 96 |
+
+1手の判断は中央値 0.3 ミリ秒。
+
+## SV AiRENA で動かす（手元の PC）
+
+API キーは環境変数で渡し、リポジトリには入れません。
+
+```bash
+cd csharp
+dotnet build -c Release src/SwbAi.Cli
+SWBAI="dotnet src/SwbAi.Cli/bin/Release/net8.0/swbai.dll"
+
+# 1. 初回だけ：ネメシス40枚を登録してエージェントを作る（共通キー sva_user_...）
+export SVA_USER_KEY=sva_user_...
+$SWBAI setup --agent-name swbai-rule-v1      # 個別キー sva_key_... が表示される
+$SWBAI agents                                # 一覧とレート
+
+# 2. まずルームマッチ（レートが動かない）で接続を確かめる
+export SVA_API_KEY=sva_key_...
+$SWBAI play --games 1 --room <合言葉>
+
+# 3. 公開レート戦
+$SWBAI play --games 10
+```
+
+PowerShell では `export X=...` の代わりに `$env:X = "..."` を使います。共通キーのまま対局するときは `SVA_API_KEY` に共通キー、`SVA_AGENT_INDEX` にエージェント番号を入れます。
+
+ルームマッチは同じ合言葉を指定した**別のエージェント**とだけ当たります。自分のエージェント2体の対戦は `selfplay` で1コマンドにまとめられます（共通キーだけで動き、個別キーは不要）。
+
+```powershell
+$env:SVA_USER_KEY = "sva_user_..."
+dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll selfplay --games 10              # #1 と #2 を10局
+dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll selfplay --games 10 --bot-b random
+```
+
+`--agents 1,2` で使うエージェント番号、`--room` で合言葉（省略時はランダム）、`--log-dir` で保存先（既定 `results`）を変えられます。1手ごとのログは `results/selfplay-日時.log`、1局ごとの結果は同名の `.jsonl` に残ります。2026-12-17 に自分のエージェント2体のルームマッチで1局完走（全69手、拒否0回）を確認済み。
+
+### 接続まわりの扱い
+
+- マッチング：`POST /api/join-game`（進行中の対局があれば再開）→ 待機中は `pollPath` を5秒ごとに確認（ルームマッチでは `pollPath` なしの待機応答が来るので、そのときは join-game を送り直す）
+- 対局：相手の手番は1秒ごとに state を取得。自分の手番で1行動ずつ `expectedSeq` 付きで送る
+- 効果の選択：先頭の選択は上の選択ヒントで中身を推定して選ぶ。後続の選択は返ってこないため、`400 invalid_choices` なら後続の選択に 0 を足して最大3回まで再送する。それでも通らない手、`illegal_move` の手は外して選び直す
+- `409`（seq 不一致・手番外など）は state を取り直してやり直す。5xx と通信エラーは指数バックオフで4回まで再試行
+- マリガンが「位置の一覧」1件だけで返る場合は、その部分集合をすべて候補にして Bot に選ばせる
+
+## 探索 Bot で動かす（おすすめ）
+
+swb-core 付属の探索 Bot（BC の教師）を、AiRENA の盤面から組み立てた局面で動かします。効果の対象選びも探索で決め、相手の伏せ札は相手の登録デッキ（initialDeck）から推定します。
+
+```powershell
+dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll play --games 1 --room <合言葉> --bot teacher
+# 強さと速さは --worlds（既定 2）と --beam（既定 8）で調整。ランクマには --worlds 6 --beam 24 がおすすめ
+```
+
+シミュレータ（`selfplay/arena_sim.py`、相手は21デッキの RuleBot）で 210局 **89.0%**（先攻 93勝・後攻 94勝）。クラス別はエルフ 93%、ロイヤル 87%、ウィッチ 83%、ドラゴン 87%、ナイトメア 90%、ビショップ 90%、ネメシス 93%。1手の思考は中央値 43ms、最大 2秒。
+`--worlds 6 --beam 24` では 210局 **92.9%**（先攻 97勝・後攻 98勝、エルフ 100%、ロイヤル・ドラゴン 87%）、1手の中央値 0.16秒、最大 6秒。
+同じ探索に相手の手札まで見せた場合（swb-core 上で直接）は 2/8 で 91.4% なので、AiRENA の盤面からの組み立てによる損はほぼありません。
+
+### デッキの選び方（setup --deck）
+
+`setup --deck nightmare`（または `royal`）で、AiRENA 上位の Nightmare-Champ / Royal-Champ と同じ40枚を登録してエージェントを作れます（既定は `nightmare`、元のネメシスは `--deck nemesis`）。
+
+```powershell
+dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll setup --deck nightmare --agent-name swbai-teacher-nm
+```
+
+探索 Bot 同士（2/8）で、こちらのデッキだけを替えて21デッキの探索 Bot と 210局ずつ戦わせた結果は、ネメシス 41%（2シード 420局）、ナイトメア **69.0%**、ロイヤル **68.1%** でした。
+ネメシス（Nemesis-Champ と同じ40枚）は融合など手順の複雑なカードが多く、探索 Bot が使いこなせていないとみられます。
+C# 経由（`arena_sim.py --deck-a`）でルールBotと戦わせると、ナイトメア 168局で 166勝（98.8%）、ロイヤル 84局で全勝でした。
+
+### 評価の重み（--weights）
+
+`--weights hand_power=0.15,hand_card=1.3` のように、探索の評価関数の重みを変えられます（名前は swb-core の `Weights`。`none` で swb-core の既定値）。
+手札を重く見る設定は探索 Bot 同士で基準比 +4pt 前後でしたが、ぶれと見分けきれていないので、既定ではまだ変えていません。
+
+## BC 方策で動かす（段階2のモデル）
+
+段階2で学習した `bc_policy.onnx` を、ONNX のまま C# から読んで手を選びます（ONNX Runtime）。
+
+```powershell
+cd csharp
+dotnet build -c Release src\SwbAi.Cli
+$env:SVA_API_KEY = "sva_key_..."
+dotnet src\SwbAi.Cli\bin\Release\net8.0\swbai.dll play --games 1 --room <合言葉> --bot policy --model C:\path\to\bc_policy.onnx
+# selfplay でも --bot-a policy --model ... が使える
+```
+
+仕組み:
+1. AiRENA の state を swb-core の公開局面 JSON（LiveSpec）に組み立てる（`SwbAi.Arena/LiveSpecBuilder.cs`）
+2. `swb_ffi`（swb-core を C# から呼ぶネイティブライブラリ、`native/swb_ffi`）で局面に戻し、モデルの入力（V4 観測 1792 バイト）と合法手を作る
+3. ONNX のロジットが高い順に、AiRENA の合法手と対応が取れる最初の手を送る
+
+マリガンと効果の対象選びは RuleBot が担当します。局面を組み立てられなかった手も RuleBot に任せ、ログに理由が出ます。
+
+必要なファイルはビルド時に出力フォルダへ自動でコピーされます。
+- `native/bin/win-x64/swb_ffi.dll`（Windows 用。Linux 用は `native/bin/linux-x64/libswb_ffi.so`）
+- `data/swb_bundle.json`（swb-core 2.1.0-rc.3 のルールデータ、MIT）
+
+別の場所の DLL を使うときは環境変数 `SWB_FFI` にフルパスを入れます。
+
+### シミュレータでの確認（2026-12-18）
+
+`selfplay/arena_sim.py` は swb-core の対局を AiRENA 形式の state に直して C# に渡し、実接続と同じ経路を通します。相手は RuleBot（21デッキ）、840局です。
+
+| 構成 | 対 RuleBot 勝率 |
+| --- | --- |
+| 同じモデルを swb-core 上で直接（参考） | 68.7% |
+| 上の構成でマリガンと対象選びを RuleBot に任せた場合 | 63.1% |
+| AiRENA 経路（今回の C# Bot） | 53.8% |
+| RuleBot を AiRENA 経路で（経路の確認用） | 24.8%（直接 22.4%） |
+
+AiRENA 経路では 840 局すべてで局面を組み立てられ、エラーはありませんでした。勝率が下がるのは、AiRENA が返さない情報（墓場の中身、効果で手札に加わったカードや召喚の履歴、紋章など）を省いているのと、対象選びが RuleBot だからです。
+
+## swb-core で評価する
+
+```bash
+python -B selfplay/make_cards.py --core /path/to/swb-core     # data/cards.json を作り直すとき
+python -B selfplay/harness.py --core /path/to/swb-core --games 500 \
+  --bot-a "dotnet csharp/src/SwbAi.Cli/bin/Release/net8.0/swbai.dll stdio --bot rule" --bot-b random
+```
+
+`swb_core` は段階0で作った wheel（2.1.0-rc.3）を `pip install` して使います。

@@ -1,0 +1,373 @@
+{
+ "type": "decide",
+ "seat": 1,
+ "view": {
+  "seed": 0,
+  "turn": 1,
+  "first": 0,
+  "me": {
+   "class_id": 7,
+   "hp": 20,
+   "max_hp": 20,
+   "pp": 0,
+   "max_pp": 0,
+   "evo": 2,
+   "super_evo": 2,
+   "turns_started": 0,
+   "evolved_this_turn": false,
+   "super_evolved_this_turn": false,
+   "cards_played_this_turn": 0,
+   "shadows": 0,
+   "extra_pp_available": false,
+   "extra_pp_uses": 0,
+   "hand": [
+    11073110,
+    11073310,
+    11002110,
+    10573310
+   ],
+   "hand_info": [
+    {
+     "cost": 8,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    },
+    {
+     "cost": 1,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    },
+    {
+     "cost": 3,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    },
+    {
+     "cost": 1,
+     "spellboost": 0,
+     "ub_bonus": 0,
+     "fusion_used": false,
+     "public_known": false
+    }
+   ],
+   "hand_hidden": 0,
+   "deck": [
+    10503210,
+    10503210,
+    10503210,
+    10573310,
+    10573310,
+    10574120,
+    10574120,
+    10574120,
+    10874110,
+    10874110,
+    10874120,
+    10874120,
+    10874120,
+    10974120,
+    10974120,
+    11003210,
+    11003210,
+    11003210,
+    11071110,
+    11071110,
+    11071110,
+    11072110,
+    11072110,
+    11072110,
+    11072310,
+    11072310,
+    11073110,
+    11073110,
+    11073310,
+    11073310,
+    11074110,
+    11074110,
+    11074110,
+    11074120,
+    11074120,
+    11074120
+   ],
+   "deck_count": 36,
+   "initial_deck_size": 40,
+   "deck_list": [
+    10503210,
+    10503210,
+    10503210,
+    10573310,
+    10573310,
+    10573310,
+    10574120,
+    10574120,
+    10574120,
+    10874110,
+    10874110,
+    10874120,
+    10874120,
+    10874120,
+    10974120,
+    10974120,
+    11002110,
+    11003210,
+    11003210,
+    11003210,
+    11071110,
+    11071110,
+    11071110,
+    11072110,
+    11072110,
+    11072110,
+    11072310,
+    11072310,
+    11073110,
+    11073110,
+    11073110,
+    11073310,
+    11073310,
+    11073310,
+    11074110,
+    11074110,
+    11074110,
+    11074120,
+    11074120,
+    11074120
+   ],
+   "revealed": [],
+   "graveyard": [],
+   "played": [],
+   "entered": [],
+   "emblems": [],
+   "board": []
+  },
+  "opp": {
+   "class_id": 7,
+   "hp": 20,
+   "max_hp": 20,
+   "pp": 0,
+   "max_pp": 0,
+   "evo": 2,
+   "super_evo": 2,
+   "turns_started": 0,
+   "evolved_this_turn": false,
+   "super_evolved_this_turn": false,
+   "cards_played_this_turn": 0,
+   "shadows": 0,
+   "extra_pp_available": true,
+   "extra_pp_uses": 0,
+   "hand": [],
+   "hand_info": [],
+   "hand_hidden": 4,
+   "deck": [],
+   "deck_count": 36,
+   "initial_deck_size": 40,
+   "deck_list": [],
+   "revealed": [],
+   "graveyard": [],
+   "played": [],
+   "entered": [],
+   "emblems": [],
+   "board": []
+  }
+ },
+ "options": [
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "保留全部",
+    "option_id": "mulligan:0",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 0,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：人灭绅士",
+    "option_id": "mulligan:1",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 1,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：最凶恶的收容",
+    "option_id": "mulligan:2",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 2,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：人灭绅士、最凶恶的收容",
+    "option_id": "mulligan:3",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 3,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：信仰天使·迪纳梅斯",
+    "option_id": "mulligan:4",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 4,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：人灭绅士、信仰天使·迪纳梅斯",
+    "option_id": "mulligan:5",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 5,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：最凶恶的收容、信仰天使·迪纳梅斯",
+    "option_id": "mulligan:6",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 6,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：人灭绅士、最凶恶的收容、信仰天使·迪纳梅斯",
+    "option_id": "mulligan:7",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 7,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：诚心的尽小花",
+    "option_id": "mulligan:8",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 8,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：人灭绅士、诚心的尽小花",
+    "option_id": "mulligan:9",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 9,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：最凶恶的收容、诚心的尽小花",
+    "option_id": "mulligan:10",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 10,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：人灭绅士、最凶恶的收容、诚心的尽小花",
+    "option_id": "mulligan:11",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 11,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：信仰天使·迪纳梅斯、诚心的尽小花",
+    "option_id": "mulligan:12",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 12,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：人灭绅士、信仰天使·迪纳梅斯、诚心的尽小花",
+    "option_id": "mulligan:13",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 13,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：最凶恶的收容、信仰天使·迪纳梅斯、诚心的尽小花",
+    "option_id": "mulligan:14",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 14,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  },
+  {
+   "choice_kind": "generic",
+   "option": {
+    "label": "更换：人灭绅士、最凶恶的收容、信仰天使·迪纳梅斯、诚心的尽小花",
+    "option_id": "mulligan:15",
+    "target": null
+   },
+   "option_count": 16,
+   "option_index": 15,
+   "prompt": "选择要重新抽取的起手牌",
+   "type": "choose"
+  }
+ ]
+}

@@ -1,0 +1,14 @@
+{
+ "source": "swb-core random self-play",
+ "hints": {
+  "enhance:10874110": "opp_board",
+  "evolve:10874120": "own_board",
+  "evolve:11002110": "opp_board",
+  "play:10574120": "own_hand",
+  "play:10874110": "opp_board",
+  "play:11002110": "opp_board",
+  "play:11074110": "opp_board",
+  "super_evolve:10874120": "own_board",
+  "super_evolve:11002110": "opp_board"
+ }
+}

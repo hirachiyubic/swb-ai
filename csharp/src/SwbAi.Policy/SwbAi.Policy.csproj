@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SwbAi.Core/SwbAi.Core.csproj" />
+    <ProjectReference Include="../SwbAi.Arena/SwbAi.Arena.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- swb-core のルールデータと、swb-core を呼ぶネイティブライブラリ（native/swb_ffi をビルドしたもの） -->
+    <None Include="../../../data/swb_bundle.json" Link="data/swb_bundle.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../native/bin/win-x64/swb_ffi.dll" Link="swb_ffi.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('../../../native/bin/win-x64/swb_ffi.dll')" />
+    <None Include="../../../native/bin/linux-x64/libswb_ffi.so" Link="libswb_ffi.so" CopyToOutputDirectory="PreserveNewest" Condition="Exists('../../../native/bin/linux-x64/libswb_ffi.so')" />
+  </ItemGroup>
+</Project>
