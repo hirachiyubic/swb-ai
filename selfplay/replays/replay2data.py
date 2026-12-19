@@ -3,8 +3,8 @@ import json,re,sys,os,subprocess,collections
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
 import frame2state as F, hist as H
 import swb_core as sc
-sc.load_bundle(os.environ.get('SWB_BUNDLE',os.path.join(ROOT,'data/swb_bundle.json')))
 ROOT=os.path.abspath(os.path.join(os.path.dirname(__file__),'..','..'))
+sc.load_bundle(os.environ.get('SWB_BUNDLE',os.path.join(ROOT,'data/swb_bundle.json')))
 BIN=os.environ.get('SWBAI_BIN',os.path.join(ROOT,'csharp/src/SwbAi.Cli/bin/Release/net8.0/swbai'))
 class Spec:
     def __init__(s): s.p=subprocess.Popen([BIN,'stdio','--bot','rule'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
