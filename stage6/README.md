@@ -1,4 +1,4 @@
-# 段階6：全結合 PPO と Transformer PPO を 1 つの Colab で同時に回す（Kaggle 流の部品つき）
+# 段階6：全結合 PPO（Kaggle 流の部品つき）。Transformer も同じ Colab で同時に回せる
 
 Colab では **`stage6_colab.ipynb` を A100（L4 だと Transformer が遅いので自動で軽くする）で「すべてのセルを実行」**するだけ。
 
@@ -34,3 +34,13 @@ Colab では **`stage6_colab.ipynb` を A100（L4 だと Transformer が遅い�
 
 全結合は 760 局/秒で順調（公開の価値ヘッドの説明率 0.55 → 0.81）。Transformer は 48 分たっても最初の 50 更新に届かず、1 更新 1 分ほどかかっていた（全結合と GPU・CPU を分け合うため）。
 そこで、L4 では Transformer の同時対戦を 2,048、写しを 150 更新に自動で下げ、Transformer のログは 5 更新ごとに出すようにした。Transformer を本格的に回すなら A100 がおすすめ。
+
+## 全結合だけ・最新の相手デッキの版（2026-12-20）
+
+- 既定は全結合だけ（`RUN_TF = False`）。L4 で同時対戦 8,192。`RUN_TF = True` で Transformer も一緒に回す。
+- 相手デッキは `data/train_decks_all.json`：SV AiRENA のランキングに載っている全エージェント（`make_ranked_decks.py --leaderboard-top`）＋ランクマで当たった相手。
+  249 デッキ・310 種類のカード（ランクマの相手だけの 52 デッキ・198 種類から増やした）。全デッキが swb-core で最後まで対局できることを確かめた。ノートブックは始めに取り直す。
+- クラスの重みは `5:2,1:2,6:1.5`（ナイトメア・エルフ 2 倍、ビショップ 1.5 倍）。配られる割合はナイトメア 28%・エルフ 17%・ビショップ 14%・ロイヤル 13%・ウィッチ 10%・ネメシス 10%・ドラゴン 8%。
+- 最後の「探索＋価値」の評価がデッキの一覧を見つけられなかった不具合を直した（`--decks` を渡す）。
+- 手元で Colab をまねて（Drive・GPU を差し替え）、学習 → 評価（単体・探索＋価値）→ まとめ → 切断まで通した。
+- Kaggle 版（`stage6_kaggle.ipynb`）も同じ中身で作った。GPU なし・Internet なしでも、入力に wheel・`bundle.json`・`ppo_u48007.onnx` を付ければ回る（手元で確認）。

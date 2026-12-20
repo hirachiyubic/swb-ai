@@ -405,8 +405,10 @@ def main() -> None:
         if final:
             for src, name in (("policy_latest.pt", "ppo_policy.onnx"), ("policy_best.pt", "ppo_policy_best.onnx")):
                 if (args.ckpt / src).exists():
-                    m = load_net(args.ckpt / src, "cpu")
-                    export_onnx(m, args.ckpt / name)
+                    try:
+                        export_onnx(load_net(args.ckpt / src, "cpu"), args.ckpt / name)
+                    except Exception as e:  # onnx が入っていない環境でも学習の結果（.pt）は残す
+                        print(f"※ {name} を書き出せませんでした（{type(e).__name__}: {e}）。{src} は保存済みです", flush=True)
             (args.ckpt / "ppo_policy.json").write_text(json.dumps({
                 "obs": "swb-core obs_v4 uint8[1792] as float32 0-255", "actions": A, "hidden": [hidden, hidden2],
                 "update": update, "games": games_total, "my_deck": decks.me[2], "best_eval": best}, ensure_ascii=False, indent=1))

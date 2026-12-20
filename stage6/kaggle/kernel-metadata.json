@@ -1,0 +1,14 @@
+{
+ "id": "YOUR_KAGGLE_NAME/swb-ppo-plus",
+ "title": "swb-ppo-plus",
+ "code_file": "../stage6_kaggle.ipynb",
+ "language": "python",
+ "kernel_type": "notebook",
+ "is_private": true,
+ "enable_gpu": false,
+ "enable_internet": false,
+ "dataset_sources": [],
+ "competition_sources": [],
+ "kernel_sources": [],
+ "model_sources": []
+}

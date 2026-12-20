@@ -28,16 +28,16 @@ def embed(path: Path, name: str | None = None):
 
 cells = [
     md("""
-# 段階6：全結合 PPO と Transformer PPO を 1 つの Colab で同時に回す
+# 段階6：全結合 PPO（Kaggle 流の部品つき）。Transformer も同時に回せる
 
 **A100 GPU ランタイム**を選び（L4 でも動きますが、Transformer の進みが A100 の 1/3 ほどなので、自動で軽くします）、下の「設定」を必要なら変えてから「ランタイム → すべてのセルを実行」を押すだけです。
 
-1 つのランタイムで 2 つの学習を同時に走らせます。
+**既定は全結合だけ**です（L4 で十分）。`RUN_TF = True` にすると、同じランタイムで Transformer も同時に走らせます（A100 がおすすめ）。
 
 | | 全結合（`FC_RUN`） | Transformer（`TF_RUN`） |
 | --- | --- | --- |
 | 始める場所 | 段階3の PPO（`ppo/nm_v1/policy_latest.pt` = u48007 系）の続き | 段階5の続き（あれば）か、全結合を写してから |
-| 席 | 自分はナイトメア固定、相手はランクマの 42 デッキ | 全クラス対全クラス（自分の席の 20% はナイトメア） |
+| 席 | 自分はナイトメア固定、相手は SV AiRENA のランキング全体＋ランクマの相手（約 250 デッキ・約 310 種類のカード） | 全クラス対全クラス（自分の席の 20% はナイトメア） |
 | 保存先 | Drive `swb/ppo/<FC_RUN>/` | Drive `swb/tf/<TF_RUN>/` |
 
 **どちらにも、今回の調査で入れた部品**（`plus.py`）が入ります。
@@ -63,17 +63,17 @@ cells = [
 import time; T0 = time.time()
 FC_RUN = 'fc_plus_v1'     # 全結合の学習の名前（Drive の ppo/ の下）。同じ名前なら続きから
 TF_RUN = 'tf_plus_v1'     # Transformer の学習の名前（Drive の tf/ の下）
-RUN_FC, RUN_TF = True, True   # 片方だけ回すときは False に
+RUN_FC, RUN_TF = True, False  # 全結合だけ（既定）。Transformer も一緒に回すなら RUN_TF = True（A100 がおすすめ）
 FC_INIT = ''              # 全結合の始める場所。空なら Drive の ppo/nm_v1/policy_latest.pt（.onnx も可。例 '/content/drive/MyDrive/swb/models/ppo_u48007.onnx'）
 TF_INIT = ''              # Transformer を段階5の続きから始めるなら policy_latest.pt。空なら tf/tf_v1/policy_latest.pt があればそれ、無ければ全結合を写してから
 DISTILL_UPDATES = 0       # Transformer を全結合から写すときの更新回数（TF_INIT があるときは使わない）。0 = 自動（A100 は 300、L4 は 150）
 TRAIN_MINUTES = 480       # 今回の学習時間（8 時間）。過ぎたら保存して評価に進む
-FC_ENVS, TF_ENVS = 4096, 0     # 同時対戦数（2 つで CPU を分け合うので、1 つずつ回すときの半分）。TF_ENVS = 0 は自動（A100 は 4096、L4 は 2048）
+FC_ENVS, TF_ENVS = 0, 0       # 同時対戦数。0 = 自動（全結合だけなら 8,192、2 つ回すときは 4,096。Transformer は A100 で 4,096、L4 で 2,048）
 FC_DEVICE = 'cuda'        # 全結合のネットの計算場所。'cpu' にもできるが遅い（上の説明）
 MY_DECK = 'Nightmare-Champ'
-CLASS_BOOST = '5:2,1:2'   # 相手デッキのクラスの重み（5 = ナイトメア、1 = エルフを 2 倍。ランクマで負け越し）。'' で無し
+CLASS_BOOST = '5:2,1:2,6:1.5'  # 相手デッキのクラスの重み（5 ナイトメア・1 エルフ 2 倍、6 ビショップ 1.5 倍。ランクマで負け越し）。'' で無し
 PLUS = dict(oracle_critic=1, value_distill=0.5, critic_warmup=30, threat_aux=0.1, upgo=0.5, pfsp=2.0)  # 今回の部品。0 で切れる
-REFRESH_DECKS = True      # 始めに SV AiRENA から「ランクマで当たった相手」のデッキを取り直す
+REFRESH_DECKS = True      # 始めに SV AiRENA からデッキを取り直す（ランキングに載っている全エージェント＋ランクマで当たった相手）
 MY_AGENTS = 'swbai'
 EVAL_PAIRS = 63           # 最後の評価（モデル単体）の対局数（先後入れ替えで 2 倍、21 デッキに 3 ペアずつ）
 SEARCH_PAIRS = 42         # 最後の評価（探索＋価値）の対局数（同じく 2 倍）
@@ -95,6 +95,7 @@ except Exception:
 MICRO_BATCH = 2048 if GPU_GB >= 70 else 1024  # 全結合と GPU を分け合う（足りなければ自動で半分にする）
 FAST_GPU = GPU_GB >= 35   # A100。L4（24 GB）は Transformer の計算が A100 の 1/3 ほどなので、Transformer を軽くする
 TF_ENVS = TF_ENVS or (4096 if FAST_GPU else 2048)
+FC_ENVS = FC_ENVS or (4096 if RUN_TF else 8192)
 DISTILL_UPDATES = DISTILL_UPDATES or (300 if FAST_GPU else 150)
 print(f'GPU {GPU_GB:.0f} GB → Transformer は同時対戦 {TF_ENVS:,}・1 回 {MICRO_BATCH:,} 局面ずつ学習・写し {DISTILL_UPDATES} 更新')
 if not FAST_GPU and RUN_TF:
@@ -163,7 +164,7 @@ print('Transformer:', '続きから ' + TF_DIR if tf_resume else ('段階5の続
 """),
     md("## スクリプト（実行するとファイルに書き出されるだけです）"),
     code("%%writefile /content/opponent_decks.json\n" + (ROOT / "data" / "opponent_decks.json").read_text(encoding="utf-8")),
-    code("%%writefile /content/train_decks.json\n" + (ROOT / "data" / "train_decks.json").read_text(encoding="utf-8")),
+    code("%%writefile /content/train_decks.json\n" + (ROOT / "data" / "train_decks_all.json").read_text(encoding="utf-8")),
     code("%%writefile /content/cards.json\n" + (ROOT / "data" / "cards.json").read_text(encoding="utf-8")),
     embed(ROOT / "stage5" / "make_ranked_decks.py"),
     embed(ROOT / "stage2" / "train_bc.py"),
@@ -178,7 +179,7 @@ print('Transformer:', '続きから ' + TF_DIR if tf_resume else ('段階5の続
 # 学習に使うデッキ（ランクマで当たった相手を取り直す。失敗しても埋め込みの一覧で進む）
 if REFRESH_DECKS:
     rc = subprocess.run([sys.executable, '-B', 'make_ranked_decks.py', '--agents', MY_AGENTS, '--base', 'opponent_decks.json',
-                         '--cards', 'cards.json', '--out', 'train_decks_new.json'], cwd='/content').returncode
+                         '--cards', 'cards.json', '--leaderboard-top', '5000', '--out', 'train_decks_new.json'], cwd='/content').returncode
     if rc == 0:
         os.replace('/content/train_decks_new.json', '/content/train_decks.json')
     else:
@@ -251,14 +252,15 @@ if bad:   # 止めずに評価・保存・切断へ進む
 """),
     md("## B. 評価（探索 Bot 2/8 に、ナイトメア対 21 デッキ・先後入れ替え。新しい 2 つと始めたときの全結合を比べる）"),
     code("""
-cands = {'fc': f'{FC_DIR}/policy_latest.pt', 'tf': f'{TF_DIR}/policy_latest.pt', 'start': FC_INIT if os.path.exists(FC_INIT) else f'{FC_DIR}/anchor.pt'}
-cands = {k: v for k, v in cands.items() if os.path.exists(v)}
+cands = {'fc': f'{FC_DIR}/policy_latest.pt' if RUN_FC else '', 'tf': f'{TF_DIR}/policy_latest.pt' if RUN_TF else '',
+         'start': FC_INIT if os.path.exists(FC_INIT) else f'{FC_DIR}/anchor.pt'}
+cands = {k: v for k, v in cands.items() if v and os.path.exists(v)}
 models = ','.join(cands.values())
 # 1) モデル単体
 !cd /content && python -B eval_ppo.py --core /content/swb-core --model {models} --my-deck {MY_DECK} --decks /content/opponent_decks.json --pairs {EVAL_PAIRS} --opponents teacher:2:8 --out /content/eval.json 2>&1 | grep -v Warn | tee -a {LOGS}/eval_{STAMP}.log
 # 2) 探索＋モデルの価値（ランクマの Bot と同じ打ち方）対 探索だけ
 for k, p in cands.items():
-    !cd /content && python -B eval_exit.py --core /content/swb-core --a {p} --b teacher --my-deck {MY_DECK} --pairs {SEARCH_PAIRS} --out /content/search_{k}.json 2>&1 | grep -v -i warn | tee -a {LOGS}/eval_{STAMP}.log
+    !cd /content && python -B eval_exit.py --core /content/swb-core --a {p} --b teacher --my-deck {MY_DECK} --decks /content/opponent_decks.json --pairs {SEARCH_PAIRS} --out /content/search_{k}.json 2>&1 | grep -v -i warn | tee -a {LOGS}/eval_{STAMP}.log
 """),
     code("""
 # 結果をまとめて Drive に保存し、表示（この出力を貼って返してください）。ランクマ用の ONNX も results/ に写す。そのあとランタイムを切る

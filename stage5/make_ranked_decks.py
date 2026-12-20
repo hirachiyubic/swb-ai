@@ -61,6 +61,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "train_decks.json")
     ap.add_argument("--cards", type=Path, default=ROOT / "data" / "cards.json")
     ap.add_argument("--rated-only", type=int, default=1, help="1 = レート戦だけ数える")
+    ap.add_argument("--leaderboard-top", type=int, default=0,
+                    help="ランキング上位この数のエージェントのデッキも入れる（当たっていない相手のカードも学習で見るように。0 = 入れない）")
     args = ap.parse_args()
     cards = json.loads(args.cards.read_text(encoding="utf-8"))["cards"]
     board = leaderboard()
@@ -110,6 +112,18 @@ def main() -> None:
         decks[key] = {"class_id": next(iter(classes)), "class_name": info["deckClass"], "agent": info["name"],
                       "rating": info.get("rating", 0), "card_ids": ids, "seen": n, "from": "ranked"}
 
+    if args.leaderboard_top:  # 当たっていない相手も、ランキング上位のデッキはすべて入れる（seen は 0）
+        for info in sorted(board, key=lambda x: -x.get("rating", 0))[:args.leaderboard_top]:
+            ids = sorted(int(c) for c in info.get("deckCardIds") or [])
+            if len(ids) != 40 or any(str(c) not in cards for c in ids):
+                skipped["ランキング: 40 枚でないか swb-core に無いカード"] += 1
+                continue
+            classes = collections.Counter(cards[str(c)][4] for c in ids if cards[str(c)][4] != 0)
+            if len(classes) != 1 or tuple(ids) in decks:
+                continue
+            decks[tuple(ids)] = {"class_id": next(iter(classes)), "class_name": info["deckClass"], "agent": info["name"],
+                                 "rating": info.get("rating", 0), "card_ids": ids, "seen": 0, "from": "leaderboard"}
+
     base = json.loads(args.base.read_text(encoding="utf-8"))["decks"]
     merged = [dict(d, **{"from": d.get("from", "top21")}) for d in base]
     base_keys = {tuple(sorted(d["card_ids"])) for d in base}
@@ -129,6 +143,7 @@ def main() -> None:
         print("飛ばした局:", dict(skipped))
     per = collections.Counter(d["class_name"] for d in merged)
     print("クラスごと:", dict(per))
+    print(f"カードの種類: {len({c for d in merged for c in d['card_ids']})}")
 
 
 if __name__ == "__main__":
