@@ -29,7 +29,7 @@ from exit_common import A, OBS, atomic_save, export_onnx, load_model, net_dims, 
 def load_data(dirs: list[str], max_samples: int):
     files = []
     for d in dirs:
-        files += sorted(glob.glob(str(Path(d) / "shard_*.npz")))
+        files += sorted(f for f in glob.glob(str(Path(d) / "shard_*.npz")) if not f.endswith(".tmp.npz"))
     if not files:
         raise SystemExit(f"{dirs} に shard_*.npz がありません。先に gen_exit.py を回してください")
     parts = {"train": [], "val": []}

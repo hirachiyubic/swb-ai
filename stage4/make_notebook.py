@@ -44,6 +44,10 @@ cells = [
 - 王者は `exit/<RUN>/champion.pt` と `champion.onnx`（C# の `--model` / `--value-model` にそのまま使える）。
 - 進み具合は ntfy でスマホに届きます（段階3と同じ宛先）。ログは Drive の `exit/logs/`。
 
+**速さ**：対局づくりは CPU の探索がほぼすべての時間を使い、GPU はほとんど待っています（GPU を速くしても対局づくりは速くなりません）。
+A100 と L4 はどちらも 12 コアなので対局づくりの速さは同じで、L4 のほうがコンピューティングユニットの消費がずっと少なく済みます。
+速くしたいときは、**`stage4_helper_colab.ipynb`（助っ人）を CPU ランタイムで別に開いて**、対局づくりを分担させてください（同じ `RUN` 名で。何台でも足せます）。
+
 **注意**：Colab Pro はタブを閉じたり PC がスリープしたりすると止まります。タブを開いたまま出かけてください。
 """),
     code("""
@@ -58,6 +62,7 @@ WINDOW = 2               # 学習に使う棋譜（直近の周の数）
 BOOST = '1,4,5,6:2'      # 相手クラスの倍率（1 エルフ・4 ドラゴン・5 ナイトメア・6 ビショップを 2 倍）。'' で段階3と同じ比率
 WORLDS, BEAM = 2, 8      # 対局づくりの探索の強さ（2/8 は探索 Bot の既定）
 ALPHA = 1.0              # 探索の葉の評価でのモデルの重み（1 = モデルだけ）
+PRIOR_K = 0              # >0 なら最初の手をモデルの方策の上位 k 手に絞る（4 で約 1.5 倍速いが、探索がモデルの誤りを直しにくくなる）
 EPOCHS = 2               # 1 周の学習のエポック数
 MAX_ITERS = 0            # 今回回す周の上限（0 = 時間いっぱい）
 GATE = 0.53              # 置き換えの基準（新モデル側の勝率）
@@ -196,9 +201,13 @@ with Reporter(DEADLINE):
             budget = left_min() - 50   # 学習・判定・記録のぶんを残す
             if budget < 30:
                 stop = '時間切れ（対局づくりの前）'; break
+            # 助っ人ノートブック（stage4_helper_colab.ipynb）は state.json の gen_args を読んで同じ設定で手伝う
+            state['gen_args'] = {'target_games': GAMES_PER_ITER, 'worlds': WORLDS, 'beam': BEAM, 'alpha': ALPHA, 'boost': BOOST,
+                                 'prior_k': PRIOR_K, 'my_deck': MY_DECK}
+            save_state()
             rc = run(f'gen{k:03d}', ['gen_exit.py', *CORE, *DECKS, '--model', f'{RUN_DIR}/champion.pt', '--out', f'{it}/data',
                                      '--target-games', str(GAMES_PER_ITER), '--max-minutes', f'{budget:.0f}', '--worlds', str(WORLDS),
-                                     '--beam', str(BEAM), '--alpha', str(ALPHA), '--boost', BOOST, '--seed', str(k)])
+                                     '--beam', str(BEAM), '--alpha', str(ALPHA), '--boost', BOOST, '--prior-k', str(PRIOR_K), '--seed', str(k)])
             if rc != 0:
                 stop = f'対局づくりが失敗（終了コード {rc}）'; break
             have = sum(int(np.load(f)['n_games']) for f in glob.glob(f'{it}/data/shard_*.npz'))
@@ -271,6 +280,95 @@ finally:
         runtime.unassign()
 """),
 ]
+
+helper = [
+    md("""
+# 段階4の助っ人：対局づくりだけを分担する
+
+本体（`stage4_colab.ipynb`）と**同じ `RUN` 名**にして、別のランタイムで「すべてのセルを実行」します。
+本体が対局づくり（phase = gen）の間、同じ王者・同じ設定で対局を作り、Drive の同じフォルダ（`exit/<RUN>/iter_NNN/data/`）に書きます。
+本体も助っ人も、フォルダ全体の局数が目標に達したら止まるので、台数を増やすほど 1 周が短くなります。本体が学習・判定をしている間は待ちます。
+
+- **おすすめは CPU ランタイムのハイメモリ（8 コア）**：GPU は要りません（モデルの計算も CPU でします）。コンピューティングユニットの消費は GPU ランタイムよりずっと少なく済みます。
+  GPU ランタイム（T4・L4 など）でも動き、そのときはモデルの計算を GPU でします。
+- 速さの目安は「コア数に比例」。本体の L4/A100（12 コア）に 8 コアの助っ人を 2 台足すと、およそ 2 倍の見込み（推測、モデルの計算を CPU でするぶん 1 台あたりは少し遅い）。
+- 設定（探索の強さ・相手の比率など）は本体が `state.json` に書いたものを使うので、ここで合わせる必要はありません。
+- `TOTAL_MINUTES` が過ぎるか、本体が止まって 90 分たったら、ランタイムを自動で切ります。
+"""),
+    code("""
+# 設定
+import time; T0 = time.time()
+RUN = 'az_v1'            # 本体と同じ名前
+TOTAL_MINUTES = 480      # この助っ人を動かす時間
+IDLE_STOP_MINUTES = 90   # 本体の state.json がこの時間更新されず、対局づくりでもなければ止める（学習・判定の時間より長く）
+AUTO_DISCONNECT = True
+"""),
+    code("""
+# 1. マシンの確認と Drive
+import os, glob, json, sys, subprocess, shutil
+!nproc; free -g | head -2
+from google.colab import drive
+drive.mount('/content/drive')
+SWB = '/content/drive/MyDrive/swb'
+RUN_DIR, LOGS = f'{SWB}/exit/{RUN}', f'{SWB}/exit/logs'
+os.makedirs(LOGS, exist_ok=True)
+if not os.path.exists(f'{RUN_DIR}/state.json'):
+    raise SystemExit(f'{RUN_DIR}/state.json がありません。本体（stage4_colab.ipynb）を先に始めてください')
+STAMP = time.strftime('%Y%m%d_%H%M')
+"""),
+    *[c for c in cells if c["cell_type"] == "code" and ("COMMIT = " in "".join(c["source"]) or "wheel を入れる" in "".join(c["source"]))],
+    code("%%writefile /content/opponent_decks.json\n" + (ROOT / "data" / "opponent_decks.json").read_text(encoding="utf-8")),
+    embed(ROOT / "stage2" / "train_bc.py"),
+    embed(HERE / "exit_common.py"),
+    embed(HERE / "gen_exit.py"),
+    code("""
+# 2. 本体が対局づくりの間、同じ周の対局を作る
+import socket
+host = socket.gethostname()
+def state():
+    try:
+        return json.load(open(f'{RUN_DIR}/state.json'))
+    except Exception:
+        return None
+def left_min():
+    return TOTAL_MINUTES - (time.time() - T0) / 60
+done_iters, idle_since = set(), time.time()
+while left_min() > 10:
+    stt = state()
+    if stt and stt.get('phase') == 'gen' and stt['iter'] not in done_iters:
+        k, ga = stt['iter'], stt.get('gen_args', {})
+        it = f'{RUN_DIR}/iter_{k:03d}'
+        os.makedirs(f'{it}/data', exist_ok=True)
+        shutil.copy(f'{RUN_DIR}/champion.pt', '/content/champion.pt')   # 読んでいる途中に本体が置き換えないよう手元に写す
+        log = f'{LOGS}/{RUN}_helper_{host}_gen{k:03d}_{STAMP}.log'
+        cmd = [sys.executable, '-B', 'gen_exit.py', '--core', '/content/swb-core', '--decks', '/content/opponent_decks.json',
+               '--my-deck', ga.get('my_deck', 'Nightmare-Champ'), '--model', '/content/champion.pt', '--out', f'{it}/data',
+               '--target-games', str(ga.get('target_games', 12000)), '--max-minutes', f'{left_min() - 5:.0f}',
+               '--worlds', str(ga.get('worlds', 2)), '--beam', str(ga.get('beam', 8)), '--alpha', str(ga.get('alpha', 1.0)),
+               '--boost', ga.get('boost', '1,4,5,6:2'), '--prior-k', str(ga.get('prior_k', 0)), '--seed', str(1000 + k)]
+        print(f'周 {k} の対局づくりを手伝います', flush=True)
+        with open(log, 'a') as lf, subprocess.Popen(cmd, cwd='/content', stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1) as p:
+            for line in p.stdout:
+                if 'Warning' not in line:
+                    print(line, end='', flush=True); lf.write(line); lf.flush()
+        done_iters.add(k)   # 目標に達した（か時間切れ）。次の周まで待つ
+        idle_since = time.time()
+        continue
+    mtime = os.path.getmtime(f'{RUN_DIR}/state.json')
+    if time.time() - max(mtime, idle_since) > IDLE_STOP_MINUTES * 60:
+        print('本体が止まっているようなので終わります'); break
+    time.sleep(60)
+print('助っ人を終わります')
+if AUTO_DISCONNECT:
+    from google.colab import runtime
+    drive.flush_and_unmount()
+    runtime.unassign()
+"""),
+]
+hnb = {"cells": helper, "metadata": {"colab": {"provenance": []}, "kernelspec": {"display_name": "Python 3", "name": "python3"},
+                                     "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 0}
+(HERE / "stage4_helper_colab.ipynb").write_text(json.dumps(hnb, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+print(HERE / "stage4_helper_colab.ipynb")
 
 nb = {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance": []}, "kernelspec": {"display_name": "Python 3", "name": "python3"},
                                    "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 0}

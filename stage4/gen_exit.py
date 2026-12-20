@@ -26,6 +26,8 @@ import argparse
 import json
 import os
 import random
+import secrets
+import socket
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -45,16 +47,42 @@ def jst() -> str:
     return datetime.now(JST).strftime("%m/%d %H:%M")
 
 
+class ShardCounter:
+    """フォルダの shard_*.npz の局数・局面数を数える（読んだシャードは覚えておく）。
+
+    助っ人（別のランタイムの gen_exit.py）も同じフォルダに書くので、途中でも数え直して合計で止まる。
+    書きかけ（*.tmp.npz）は数えない。読めないシャードは、30 分以上前のものだけ壊れたとみなして消す
+    （Drive の同期中で一時的に読めないものを消さないように）。
+    """
+
+    def __init__(self, out: Path):
+        self.out = out
+        self.seen: dict[str, tuple[int, int]] = {}
+
+    def count(self, exclude_tag: str | None = None) -> tuple[int, int]:
+        games = samples = 0
+        for f in self.out.glob("shard_*.npz"):
+            if f.name.endswith(".tmp.npz") or (exclude_tag and f"_{exclude_tag}_" in f.name):
+                continue
+            if f.name not in self.seen:
+                try:
+                    with np.load(f) as z:
+                        self.seen[f.name] = (int(z["n_games"]), len(z["action"]))
+                except Exception:
+                    try:
+                        if time.time() - f.stat().st_mtime > 1800:
+                            f.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    continue
+            g, n = self.seen[f.name]
+            games += g
+            samples += n
+        return games, samples
+
+
 def count_existing(out: Path) -> tuple[int, int]:
-    games = samples = 0
-    for f in out.glob("shard_*.npz"):
-        try:
-            with np.load(f) as z:
-                games += int(z["n_games"])
-                samples += len(z["action"])
-        except Exception:  # 壊れたシャード（書きかけで切れた等）は捨てる
-            f.unlink(missing_ok=True)
-    return games, samples
+    return ShardCounter(out).count()
 
 
 def play_game(g, teachers, me_seat: int, learn: str, rng: random.Random, explore_turns: int, explore_temp: float, max_steps: int = 4000):
@@ -116,7 +144,8 @@ def main() -> None:
     if device.type == "cpu":
         torch.set_num_threads(max(1, os.cpu_count() // 4))
     decks = Decks(args.decks, args.my_deck, parse_boost(args.boost), args.deck_temp)
-    have_games, have_samples = count_existing(args.out)
+    counter = ShardCounter(args.out)
+    have_games, have_samples = counter.count()
     if have_games >= args.target_games:
         print(f"{args.out} は既に {have_games:,} 局（目標 {args.target_games:,}）あるので、棋譜づくりは飛ばします。", flush=True)
         return
@@ -124,16 +153,17 @@ def main() -> None:
     nets: list[NetEval] = []
     meta = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
     meta |= {"device": str(device), "class_share": decks.class_share(), "swb_core": sc.version() if callable(sc.version) else str(sc.version)}
-    (args.out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
+    (args.out / f"meta_{socket.gethostname()}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
     print(f"[{jst()}] 棋譜づくり開始｜モデル {args.model.name}（{device}）｜探索 {args.worlds}/{args.beam}・ネットの重み {args.alpha}｜"
           f"threads={args.threads}｜既に {have_games:,} 局 / 目標 {args.target_games:,} 局", flush=True)
     print(f"自分 {decks.me[3]} {decks.me[2]}｜相手のクラス比率: {decks.describe()}", flush=True)
 
     t0 = time.time()
     deadline = t0 + args.max_minutes * 60 if args.max_minutes > 0 else None
-    tag = datetime.now(JST).strftime("%m%d%H%M%S")
+    # 別のランタイム（助っ人）と同時に書いても名前とシードがぶつからないように、時刻＋乱数
+    tag = datetime.now(JST).strftime("%m%d%H%M%S") + secrets.token_hex(3)
     lock = threading.Lock()
-    st = {"games": have_games, "samples": have_samples, "new_games": 0, "turns": 0, "class_games": {}, "errors": 0, "stop": False}
+    st = {"games": have_games, "samples": have_samples, "others": (have_games, have_samples), "own_samples": 0, "new_games": 0, "turns": 0, "class_games": {}, "errors": 0, "stop": False}
 
     def save(tid: int, k: int, cols: dict, n_games: int) -> None:
         if not cols["action"]:
@@ -149,7 +179,7 @@ def main() -> None:
         os.replace(tmp, path)
 
     def worker(tid: int) -> None:
-        rng = random.Random(args.seed * 1_000_003 + tid * 7919 + int(tag))
+        rng = random.Random(args.seed * 1_000_003 + tid * 7919 + int(tag, 16))
         net = NetEval(sc, model, device)
         with lock:
             nets.append(net)
@@ -185,7 +215,8 @@ def main() -> None:
                 cols["mine"].append(int(seat == me_seat)); cols["opp_class"].append(opp[1]); cols["game"].append(n_games)
             n_games += 1
             with lock:
-                st["games"] += 1; st["new_games"] += 1; st["samples"] += len(rows); st["turns"] += turns
+                st["new_games"] += 1; st["own_samples"] += len(rows); st["turns"] += turns
+                st["games"] = st["others"][0] + st["new_games"]; st["samples"] = st["others"][1] + st["own_samples"]
                 cg = st["class_games"].setdefault(opp[1], [0, 0])
                 cg[0] += outcome_for(winner, me_seat) == 1
                 cg[1] += 1
@@ -209,9 +240,15 @@ def main() -> None:
     threads = [threading.Thread(target=worker, args=(i,), daemon=True) for i in range(args.threads)]
     for th in threads:
         th.start()
-    last = time.time()
+    last = last_count = time.time()
     while any(th.is_alive() for th in threads):
         time.sleep(1)
+        if time.time() - last_count >= 60:  # 助っ人のぶんも数え直す
+            others = counter.count(exclude_tag=tag)
+            with lock:
+                st["others"] = others
+                st["games"] = others[0] + st["new_games"]; st["samples"] = others[1] + st["own_samples"]
+            last_count = time.time()
         if time.time() - last >= args.progress_seconds:
             report()
             last = time.time()
