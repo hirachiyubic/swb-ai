@@ -9,10 +9,20 @@ Drive の `MyDrive/swb/tf/<RUN>/` に保存し、切れても同じ操作で続�
 | `tfnet.py` | Transformer の方策・価値ネット。入出力は段階2〜3の BCNet と同じ（obs float32[N,1792] 0〜255 → logits[N,112]・value[N]）なので、ONNX は C# の ArenaPolicyBot でそのまま動く |
 | `train_ppo_tf.py` | 写し（全結合 → Transformer）と PPO。PPO の設定・対局の器・定点評価は `stage3/train_ppo.py` をそのまま使う |
 | `make_ranked_decks.py` | SV AiRENA の公開 API から、自分のエージェント（既定は名前が `swbai` で始まるもの）がランクマで当たった相手のデッキを集め、段階3の 21 デッキと合わせて `data/train_decks.json` を作る。ノートブックは始めに取り直す |
+| `make_kaggle_notebook.py` | 同じものを Kaggle の無料 GPU（T4 x2）で回す `stage5_kaggle.ipynb` と `kaggle/kernel-metadata.json` を作り直す |
 | `make_notebook.py` | 上の2本と `stage3/train_ppo.py`・`stage3/eval_ppo.py`・`stage2/train_bc.py`・`data/opponent_decks.json` を埋め込んだ `stage5_colab.ipynb` を作り直す |
 
 `stage3/train_ppo.py` の `load_net` は、.pt に `"arch": "tf"` があれば Transformer として読むようにした（全結合の読み方は変えていない）。
 これで `eval_ppo.py` や定点評価で、全結合と Transformer を同じ対局で比べられる。
+
+## Kaggle Notebook で回す（`stage5_kaggle.ipynb`、無料）
+
+Colab で段階4を回したまま並行して回せる。作りは段階3の Kaggle 版と同じで、「Save Version → Save & Run All」で実行すればブラウザを閉じても止まらない。
+
+- はじめに、段階3の全結合 PPO（Drive の `swb/ppo/nm_v1/policy_latest.pt`、無ければ `ppo_u48007.onnx` などの ONNX）を Kaggle Dataset にして「Add Input」で付ける。ONNX ならノートブックが重みを戻して写す元にする。
+- 続きは `CKPT_DATASET`（Secret の `KAGGLE_API_TOKEN` があれば終わりに自動で新しいバージョンを上げる）か入力から探す。
+- 学習時間はセッション上限 12 時間から自動（評価・保存に 50 分残す）、同時対戦はコア数 × 1,024（4 コアで 4,096）。T4 は bfloat16 が無いので float16＋損失のスケーリングで計算する。
+- 手元で `KAGGLE_ROOT` を差し替えて、ONNX から写す 1 回目と、その出力を入力にして続きから回す 2 回目の両方が最後まで通ることを確かめた（CPU のみ・小さいネット）。Kaggle 上の速さは未確認。
 
 ## 全クラス対全クラス
 

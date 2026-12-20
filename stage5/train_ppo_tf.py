@@ -89,7 +89,7 @@ def main() -> None:
     ap.add_argument("--heads", type=int, default=8)
     ap.add_argument("--ff", type=int, default=1024)
     ap.add_argument("--hist-per-side", type=int, default=16)
-    ap.add_argument("--amp", type=int, default=1, help="1 = GPU では bfloat16 で計算（A100・L4 で速い）")
+    ap.add_argument("--amp", type=int, default=1, help="1 = GPU では 16 ビットで計算（A100・L4 は bfloat16、T4 は float16＋損失のスケーリング）")
     # PPO（段階3と同じ既定値）
     ap.add_argument("--envs", type=int, default=4096)
     ap.add_argument("--threads", type=int, default=os.cpu_count())
@@ -127,7 +127,11 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
-    amp = (lambda: torch.autocast("cuda", dtype=torch.bfloat16)) if (args.amp and device.type == "cuda") else contextlib.nullcontext
+    half = None
+    if args.amp and device.type == "cuda":
+        half = torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
+    amp = (lambda: torch.autocast("cuda", dtype=half)) if half is not None else contextlib.nullcontext
+    scaler = torch.amp.GradScaler("cuda", enabled=half == torch.float16)  # float16 は勾配が小さすぎて消えないよう損失を拡大する
     args.ckpt.mkdir(parents=True, exist_ok=True)
     (args.ckpt / "pool").mkdir(exist_ok=True)
     rng = random.Random(args.seed)
@@ -188,7 +192,7 @@ def main() -> None:
     anchor = load_net(args.ckpt / "anchor.pt", device).eval()
     n_params = sum(p.numel() for p in net.parameters())
     print(f"device={device}｜Transformer d={cfg['d_model']}・{cfg['layers']} 層・{net.n_tok} トークン（{n_params / 1e6:.1f}M パラメータ）"
-          f"{'・bfloat16' if args.amp and device.type == 'cuda' else ''}", flush=True)
+          f"{'・' + str(half).split('.')[-1] if half is not None else ''}", flush=True)
     print(f"デッキ {len(decks.pool)} 種（{decks.describe()}）を両方の席に配る。自分の席の {args.my_deck_frac:.0%} は {eval_decks.me[3]} {eval_decks.me[2]}"
           f"｜定点評価は {eval_decks.me[2]} 対 {args.eval_decks.name} の {len(eval_decks.pool)} デッキ", flush=True)
     if distill_updates:
@@ -404,7 +408,7 @@ def main() -> None:
                         st["pg"] += pg.item() * w
                         st["kl"] += ((ratio - 1) - torch.log(ratio)).mean().item() * w
                         st["clipfrac"] += ((ratio - 1).abs() > args.clip).float().mean().item() * w
-                (loss * w).backward()
+                scaler.scale(loss * w).backward()
                 st["vf"] += vf.item() * w
                 st["ent"] += ent.item() * w
             return st
@@ -421,7 +425,7 @@ def main() -> None:
                     try:
                         mb_stats = run_minibatch(idx_mb, micro[0])
                         break
-                    except torch.OutOfMemoryError:
+                    except torch.cuda.OutOfMemoryError:
                         if micro[0] <= 128:
                             raise
                         opt.zero_grad(set_to_none=True)
@@ -430,8 +434,10 @@ def main() -> None:
                         print(f"GPU メモリが足りないので 1 回分を {micro[0]:,} に減らします", flush=True)
                 for k, v in mb_stats.items():
                     stats[k] += v
+                scaler.unscale_(opt)
                 torch.nn.utils.clip_grad_norm_(net.parameters(), args.max_grad_norm)
-                opt.step()
+                scaler.step(opt)
+                scaler.update()
                 opt_steps += 1
                 n_mb += 1
         update += 1
