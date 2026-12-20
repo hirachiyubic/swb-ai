@@ -110,6 +110,11 @@ class Decks:
 
 def load_net(path: Path, device) -> BCNet:
     ck = torch.load(path, map_location="cpu", weights_only=False)
+    if ck.get("arch") == "tf":  # 段階5の Transformer（stage5/tfnet.py）。入出力は BCNet と同じ
+        if (HERE.parent / "stage5").exists():
+            sys.path.insert(0, str(HERE.parent / "stage5"))
+        from tfnet import load_tf
+        return load_tf(ck).to(device)
     a = ck["args"]
     net = BCNet(a["hidden"], a["hidden2"])
     net.load_state_dict(ck["model"])
