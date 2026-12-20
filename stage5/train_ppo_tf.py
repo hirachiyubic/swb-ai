@@ -519,6 +519,7 @@ def main() -> None:
                "lr": opt.param_groups[0]["lr"], "rollout_s": round(t_roll, 2), "update_s": round(time.time() - t0 - t_roll, 2),
                "past": past_name, "time": time.time()}
         hist_f.write(json.dumps(row) + "\n")
+        hist_f.flush()  # 進み具合をノートブック側から読めるように毎回書き出す
 
         extra_log = ""
         if plus is not None:

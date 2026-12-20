@@ -45,7 +45,7 @@ cells = [
 - **隠れた情報を見る価値ネット**：学習のときだけ、相手の手札・デッキ・次ターンの疾走打点（swb-core の `oracle_v4`）を見て形勢を判断し、それで手の良し悪しを測ります（PerfectDou の方法）。
 - **公開の価値ヘッドへの蒸留**：ランクマの Bot は探索の葉の評価にモデルの価値出力を使います。その価値ヘッドを、実際の勝敗と上の価値ネットの答えを混ぜた目標で学ばせます。ONNX の形は今までと同じです。
 - **脅威の予測**：相手の次ターンの疾走打点・出せる枚数を当てる補助の出力。手札を抱えたまま大打点で落とされる負け方への対策です。
-- **UPGO**（Kaggle Lux AI の上位）・**PFSP**（勝ちにくい過去の自分を多めに相手にする）・**ナイトメアの相手を 2 倍**（ミラーが 4 勝 11 敗だったため）。
+- **UPGO**（Kaggle Lux AI の上位）・**PFSP**（勝ちにくい過去の自分を多めに相手にする）・**ナイトメアの相手とエルフの相手を 2 倍**（ランクマでナイトメアのミラーが 4 勝 11 敗、エルフが 9 勝 10 敗）。
 
 **CPU と GPU の分け方**：対局のシミュレーションは両方とも CPU で、同じコアを分け合います（手元の 4 コアで、全結合の速さは単独の 88%）。
 ネットの計算は既定で両方 GPU です（全結合は小さいので GPU の数 % しか使いません）。`FC_DEVICE = 'cpu'` にすると全結合のネットも CPU で計算しますが、対局と CPU を取り合うので遅くなります。
@@ -71,7 +71,7 @@ TRAIN_MINUTES = 480       # 今回の学習時間（8 時間）。過ぎたら�
 FC_ENVS, TF_ENVS = 4096, 4096  # 同時対戦数（2 つで CPU を分け合うので、1 つずつ回すときの半分）
 FC_DEVICE = 'cuda'        # 全結合のネットの計算場所。'cpu' にもできるが遅い（上の説明）
 MY_DECK = 'Nightmare-Champ'
-CLASS_BOOST = '5:2'       # 相手デッキのクラスの重み（5 = ナイトメアを 2 倍）。'' で無し
+CLASS_BOOST = '5:2,1:2'   # 相手デッキのクラスの重み（5 = ナイトメア、1 = エルフを 2 倍。ランクマで負け越し）。'' で無し
 PLUS = dict(oracle_critic=1, value_distill=0.5, critic_warmup=30, threat_aux=0.1, upgo=0.5, pfsp=2.0)  # 今回の部品。0 で切れる
 REFRESH_DECKS = True      # 始めに SV AiRENA から「ランクマで当たった相手」のデッキを取り直す
 MY_AGENTS = 'swbai'
@@ -188,12 +188,12 @@ for k, v in PLUS.items():
     plus_args += ['--' + k.replace('_', '-'), str(v)]
 if CLASS_BOOST:
     plus_args += ['--class-boost', CLASS_BOOST]
-common = ['--core', '/content/swb-core', '--my-deck', MY_DECK, '--max-minutes', str(TRAIN_MINUTES), '--log-every', '50',
+common = ['--core', '/content/swb-core', '--my-deck', MY_DECK, '--max-minutes', str(TRAIN_MINUTES),
           '--torch-threads', '2'] + plus_args
 fc_cmd = [sys.executable, '-B', 'train_ppo.py', '--ckpt', FC_DIR, '--decks', '/content/train_decks.json', '--deck-weighting', 'uniform',
-          '--envs', str(FC_ENVS), '--device', FC_DEVICE] + common + (['--init', FC_INIT] if os.path.exists(FC_INIT) else [])
+          '--envs', str(FC_ENVS), '--device', FC_DEVICE, '--log-every', '50'] + common + (['--init', FC_INIT] if os.path.exists(FC_INIT) else [])
 tf_cmd = [sys.executable, '-B', 'train_ppo_tf.py', '--ckpt', TF_DIR, '--decks', '/content/train_decks.json', '--eval-decks', '/content/opponent_decks.json',
-          '--envs', str(TF_ENVS), '--micro-batch', str(MICRO_BATCH)] + common
+          '--envs', str(TF_ENVS), '--micro-batch', str(MICRO_BATCH), '--log-every', '5'] + common  # Transformer は 1 更新が長いので 5 更新ごとに表示
 if TF_INIT:
     tf_cmd += ['--init', TF_INIT, '--anchor', FC_INIT if os.path.exists(FC_INIT) else TF_INIT, '--distill-updates', '0']
 else:
