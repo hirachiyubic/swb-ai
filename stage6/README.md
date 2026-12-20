@@ -1,6 +1,6 @@
 # 段階6：全結合 PPO と Transformer PPO を 1 つの Colab で同時に回す（Kaggle 流の部品つき）
 
-Colab では **`stage6_colab.ipynb` を A100（L4 でも可）で「すべてのセルを実行」**するだけ。
+Colab では **`stage6_colab.ipynb` を A100（L4 だと Transformer が遅いので自動で軽くする）で「すべてのセルを実行」**するだけ。
 
 - 全結合（段階3の `train_ppo.py`）は u48007 系（Drive `ppo/nm_v1/policy_latest.pt`、`.onnx` も可）の続きから、`ppo/<FC_RUN>/` に。
 - Transformer（段階5の `train_ppo_tf.py`）は段階5の続き（`tf/tf_v1/policy_latest.pt` があれば）か全結合を写してから、`tf/<TF_RUN>/` に。
@@ -29,3 +29,8 @@ Colab では **`stage6_colab.ipynb` を A100（L4 でも可）で「すべての
 - `eval_exit.py` で Transformer の .pt を「探索＋価値」に組み込んで対戦できる（`exit_common.load_model` が Transformer も読むようにした）。
 - 同時に回したときの取り合い：全結合だけだと 2.5 分で 6,193 局、Transformer（CPU で計算）と同時だと 5,425 局（88%）。Colab では Transformer の計算は GPU なので、取り合いはこれより小さい見込み（推測）。
 - GPU での速さ・本番の大きさでの強さはまだ試していない。
+
+## L4 で回したとき（2026-12-20、1 回目）
+
+全結合は 760 局/秒で順調（公開の価値ヘッドの説明率 0.55 → 0.81）。Transformer は 48 分たっても最初の 50 更新に届かず、1 更新 1 分ほどかかっていた（全結合と GPU・CPU を分け合うため）。
+そこで、L4 では Transformer の同時対戦を 2,048、写しを 150 更新に自動で下げ、Transformer のログは 5 更新ごとに出すようにした。Transformer を本格的に回すなら A100 がおすすめ。

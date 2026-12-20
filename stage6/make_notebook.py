@@ -30,7 +30,7 @@ cells = [
     md("""
 # 段階6：全結合 PPO と Transformer PPO を 1 つの Colab で同時に回す
 
-**A100 GPU ランタイム**（L4 でも可）を選び、下の「設定」を必要なら変えてから「ランタイム → すべてのセルを実行」を押すだけです。
+**A100 GPU ランタイム**を選び（L4 でも動きますが、Transformer の進みが A100 の 1/3 ほどなので、自動で軽くします）、下の「設定」を必要なら変えてから「ランタイム → すべてのセルを実行」を押すだけです。
 
 1 つのランタイムで 2 つの学習を同時に走らせます。
 
@@ -66,9 +66,9 @@ TF_RUN = 'tf_plus_v1'     # Transformer の学習の名前（Drive の tf/ の�
 RUN_FC, RUN_TF = True, True   # 片方だけ回すときは False に
 FC_INIT = ''              # 全結合の始める場所。空なら Drive の ppo/nm_v1/policy_latest.pt（.onnx も可。例 '/content/drive/MyDrive/swb/models/ppo_u48007.onnx'）
 TF_INIT = ''              # Transformer を段階5の続きから始めるなら policy_latest.pt。空なら tf/tf_v1/policy_latest.pt があればそれ、無ければ全結合を写してから
-DISTILL_UPDATES = 300     # Transformer を全結合から写すときの更新回数（TF_INIT があるときは使わない）
+DISTILL_UPDATES = 0       # Transformer を全結合から写すときの更新回数（TF_INIT があるときは使わない）。0 = 自動（A100 は 300、L4 は 150）
 TRAIN_MINUTES = 480       # 今回の学習時間（8 時間）。過ぎたら保存して評価に進む
-FC_ENVS, TF_ENVS = 4096, 4096  # 同時対戦数（2 つで CPU を分け合うので、1 つずつ回すときの半分）
+FC_ENVS, TF_ENVS = 4096, 0     # 同時対戦数（2 つで CPU を分け合うので、1 つずつ回すときの半分）。TF_ENVS = 0 は自動（A100 は 4096、L4 は 2048）
 FC_DEVICE = 'cuda'        # 全結合のネットの計算場所。'cpu' にもできるが遅い（上の説明）
 MY_DECK = 'Nightmare-Champ'
 CLASS_BOOST = '5:2,1:2'   # 相手デッキのクラスの重み（5 = ナイトメア、1 = エルフを 2 倍。ランクマで負け越し）。'' で無し
@@ -92,8 +92,13 @@ try:
     GPU_GB = int(subprocess.run(['nvidia-smi', '--query-gpu=memory.total', '--format=csv,noheader,nounits'], capture_output=True, text=True).stdout.split()[0]) / 1024
 except Exception:
     raise SystemExit('GPU がありません。「ランタイム → ランタイムのタイプを変更」で A100 か L4 を選んでください')
-MICRO_BATCH = 2048 if GPU_GB >= 70 else 1024 if GPU_GB >= 35 else 512  # 全結合と GPU を分け合うので段階5の半分（足りなければ自動で半分にする）
-print(f'GPU {GPU_GB:.0f} GB → Transformer は 1 回 {MICRO_BATCH:,} 局面ずつ学習')
+MICRO_BATCH = 2048 if GPU_GB >= 70 else 1024  # 全結合と GPU を分け合う（足りなければ自動で半分にする）
+FAST_GPU = GPU_GB >= 35   # A100。L4（24 GB）は Transformer の計算が A100 の 1/3 ほどなので、Transformer を軽くする
+TF_ENVS = TF_ENVS or (4096 if FAST_GPU else 2048)
+DISTILL_UPDATES = DISTILL_UPDATES or (300 if FAST_GPU else 150)
+print(f'GPU {GPU_GB:.0f} GB → Transformer は同時対戦 {TF_ENVS:,}・1 回 {MICRO_BATCH:,} 局面ずつ学習・写し {DISTILL_UPDATES} 更新')
+if not FAST_GPU and RUN_TF:
+    print('L4 では Transformer の 1 更新に 1 分ほどかかる見込みです。Transformer を本格的に回すなら A100 がおすすめです')
 """),
     code("""
 # 2. Google Drive をつなぐ
