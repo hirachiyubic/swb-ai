@@ -41,6 +41,7 @@ import swb_core as sc  # noqa: E402
 from tfnet import TfNet, export_onnx, load_tf, tf_ckpt  # noqa: E402
 from train_ppo import (A, OBS, Arena, Decks, atomic_save, head_to_head, hm, jst, load_net, masked,  # noqa: E402
                        sample)
+from plus import Pfsp, Plus, add_args, apply_class_boost, plus_enabled, upgo_advantage  # noqa: E402  （train_ppo の import で stage6 が sys.path に入る）
 
 
 class MixDecks:
@@ -120,7 +121,11 @@ def main() -> None:
     ap.add_argument("--max-minutes", type=float, default=0)
     ap.add_argument("--max-updates", type=int, default=0)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--torch-threads", type=int, default=0, help="PyTorch の CPU スレッド数（0 = 既定）。別の学習と同時に回すときに絞る")
+    add_args(ap)
     args = ap.parse_args()
+    if args.torch_threads:
+        torch.set_num_threads(args.torch_threads)
 
     t_start = time.time()
     sc.load_bundle(str((args.core / "data" / "bundle.json").resolve()))
@@ -142,6 +147,8 @@ def main() -> None:
         for d in base.pool:
             per[d[1]] = per.get(d[1], 0) + 1
         base.weights = [1.0 / (len(per) * per[d[1]]) for d in base.pool]
+    if args.class_boost:
+        print(f"デッキのクラスの割合（--class-boost {args.class_boost}）: {apply_class_boost(base, args.class_boost)}", flush=True)
     decks = MixDecks(base, args.my_deck_frac)
     eval_decks = Decks(args.eval_decks, args.my_deck, "rating", 200.0, random.Random(args.seed))  # 段階3の定点評価と同じ
 
@@ -184,6 +191,15 @@ def main() -> None:
         opt.load_state_dict(state["opt"])
         update, games_total, samples_total, opt_steps, best = state["update"], state["games"], state["samples"], state["opt_steps"], state["best"]
         rng.setstate(state["rng"])
+    plus = Plus(net, args).to(device) if plus_enabled(args) else None
+    opt_plus = torch.optim.AdamW(plus.parameters(), lr=args.lr, weight_decay=1e-4) if plus is not None else None
+    if plus is not None and state and state.get("plus"):
+        plus.load_state_dict(state["plus"], strict=False)
+        opt_plus.load_state_dict(state["opt_plus"])
+        plus.warm_done = state.get("plus_warm", 10 ** 9)
+    if plus is not None and plus.warming() and update >= distill_updates:
+        print(f"隠れた情報を見る価値ネットを新しく作りました。はじめの {args.critic_warmup} 更新は方策を動かさず価値だけ学びます", flush=True)
+    pfsp = Pfsp(args.pfsp, rng, state.get("pfsp") if state else None)
     teacher = None
     if update < distill_updates:
         if not args.distill_from or not args.distill_from.exists():
@@ -202,7 +218,7 @@ def main() -> None:
         return sorted((args.ckpt / "pool").glob("u*.pt"))
 
     def pick_past():
-        f = rng.choice(pool_files())
+        f = pfsp.pick(pool_files())
         return load_net(f, device).eval(), f.stem
 
     def save_policy(path: Path, extra: dict) -> None:
@@ -219,7 +235,9 @@ def main() -> None:
     b_mask = torch.zeros(T, N, A, dtype=torch.bool, device=device)
     b_act = torch.zeros(T, N, dtype=torch.long, device=device)
     b_logp = torch.zeros(T, N, device=device)
-    b_val = torch.zeros(T, N, device=device)
+    b_val = torch.zeros(T, N, device=device)  # GAE に使う価値（隠れた情報を見る価値ネットがあればその値）
+    b_pval = torch.zeros(T, N, device=device)  # 公開の価値ヘッド（ONNX に出るほう）
+    b_orc = torch.zeros(T, N, sc.ORACLE_V4_SIZE, dtype=torch.uint8, device=device) if plus is not None else None
     b_dp = torch.zeros(T, N, dtype=torch.long, device=device)
     b_learn = torch.zeros(T, N, dtype=torch.bool, device=device)
     b_rew = torch.zeros(T, N, device=device)
@@ -227,6 +245,7 @@ def main() -> None:
     b_tlp = b_tv = None  # 写しの答え（全結合の log 確率と価値）
     stepper = ThreadPoolExecutor(1)
     counts = {"games": 0}
+    vs_past = {"w": 0.0, "n": 0}
     micro = [args.micro_batch]
 
     hist_f = open(args.ckpt / "history.jsonl", "a")
@@ -238,6 +257,8 @@ def main() -> None:
     def save_all(final: bool = False) -> None:
         atomic_save({"model": net.state_dict(), "opt": opt.state_dict(), "update": update, "games": games_total, "samples": samples_total,
                      "opt_steps": opt_steps, "best": best, "rng": rng.getstate(), "cfg": cfg, "distill_updates": distill_updates,
+                     "plus": plus.state_dict() if plus is not None else None, "opt_plus": opt_plus.state_dict() if plus is not None else None,
+                     "plus_warm": plus.warm_done if plus is not None else 0, "pfsp": pfsp.stats,
                      "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}}, last)
         save_policy(args.ckpt / "policy_latest.pt", {"update": update, "games": games_total})
         hist_f.flush()
@@ -281,6 +302,10 @@ def main() -> None:
                 with amp():
                     logits, v = net(o)
                 lg, v = masked(logits.float(), m), v.float()
+                pv, orc = v, None
+                if plus is not None:
+                    orc = torch.from_numpy(arena.orc.reshape(arena.n, -1)[lo:hi]).to(device, non_blocking=True)
+                    v = plus.gae_value(v, o, orc)
                 a = sample(lg, gen)
                 out = {}
                 if distilling:
@@ -300,12 +325,15 @@ def main() -> None:
                 if args.learn == "mine":
                     learn &= dp == seat
                 logp = torch.log_softmax(lg, 1).gather(1, a[:, None]).squeeze(1)
-                return {"o": o, "m": m, "a": a, "v": v, "dp": dp, "learn": learn, "logp": logp,
+                return {"o": o, "m": m, "a": a, "v": v, "pv": pv, "orc": orc, "dp": dp, "learn": learn, "logp": logp,
                         "a_np": a.cpu().numpy(), "acting": arena.dp[lo:hi].astype(np.int64), **out}
 
             def record(t: int, lo: int, hi: int, r: dict) -> None:
                 b_obs[t, lo:hi], b_mask[t, lo:hi], b_act[t, lo:hi] = r["o"], r["m"], r["a"]
                 b_val[t, lo:hi], b_dp[t, lo:hi], b_learn[t, lo:hi], b_logp[t, lo:hi] = r["v"], r["dp"], r["learn"], r["logp"]
+                b_pval[t, lo:hi] = r["pv"]
+                if b_orc is not None:
+                    b_orc[t, lo:hi] = r["orc"]
                 if "tlp" in r:
                     b_tlp[t, lo:hi], b_tv[t, lo:hi] = r["tlp"].to(torch.bfloat16), r["tv"]
 
@@ -321,6 +349,9 @@ def main() -> None:
                         else:
                             winner = acting[i - lo] if r > 0 else 1 - acting[i - lo]
                             ep_stats["seat0_wins" if winner == 0 else "seat1_wins"] += 1
+                        if arena.past[i]:
+                            vs_past["n"] += 1
+                            vs_past["w"] += 0.5 if r == 0 else float(winner == arena.my_seat[i])
                     turns = arena.env.terminal_turns()
                     ep_stats["turns"] += [turns[i] for i in di if turns[i] is not None]
                     counts["games"] += len(di)
@@ -344,6 +375,8 @@ def main() -> None:
             o_next = torch.from_numpy(obs_np).to(device)
             with amp():
                 v_next = torch.cat([net(o_next[s:s + 4096])[1].float() for s in range(0, N, 4096)])
+            if plus is not None:
+                v_next = plus.gae_value(v_next, o_next, torch.from_numpy(arena.orc.reshape(arena.n, -1)).to(device))
             dp_next = torch.from_numpy(arena.dp.astype(np.int64)).to(device)
             games_total += counts["games"]
             games_log += counts["games"]
@@ -359,7 +392,9 @@ def main() -> None:
                 last_adv = delta + args.gamma * args.lam * sign * nonterm * last_adv
                 adv[t] = last_adv
             ret = adv + b_val
+            upgo = upgo_advantage(b_rew, b_done, b_val, b_dp, v_next, dp_next, args.gamma) if args.upgo > 0 and not distilling else None
         t_roll = time.time() - t0
+        warming = plus is not None and plus.warming() and not distilling
 
         # ---------------- 更新（写しなら全結合の答えに合わせる、そうでなければ PPO）
         net.train()
@@ -369,16 +404,24 @@ def main() -> None:
         f_logp, f_adv, f_ret, f_val = b_logp.reshape(-1), adv.reshape(-1), ret.reshape(-1), b_val.reshape(-1)
         ppo_update = update - distill_updates
         ent_coef = args.ent_end + (args.ent_start - args.ent_end) * max(0.0, 1.0 - ppo_update / max(1, args.ent_anneal))
-        stats = {"pg": 0.0, "vf": 0.0, "ent": 0.0, "kl": 0.0, "clipfrac": 0.0, "distill_kl": 0.0, "distill_acc": 0.0}
+        f_orc = b_orc.reshape(-1, b_orc.shape[-1]) if b_orc is not None else None
+        f_upgo = upgo.reshape(-1) if upgo is not None else None
+        stats = {"pg": 0.0, "vf": 0.0, "ent": 0.0, "kl": 0.0, "clipfrac": 0.0, "distill_kl": 0.0, "distill_acc": 0.0,
+                 "vf_oracle": 0.0, "threat": 0.0, "upgo": 0.0}
         n_mb = 0
         base_lr = args.distill_lr if distilling else args.lr
         def run_minibatch(idx_mb, mbs: int) -> dict:
             st = dict.fromkeys(stats, 0.0)
             opt.zero_grad(set_to_none=True)
+            if opt_plus is not None:
+                opt_plus.zero_grad(set_to_none=True)
             n_all = len(idx_mb)
             # ミニバッチ全体で標準化（段階3と同じ）
             a_all = f_adv[idx_mb]
             a_mean, a_std = a_all.mean(), a_all.std() + 1e-8
+            if f_upgo is not None:
+                u_all = f_upgo[idx_mb]
+                u_mean, u_std = u_all.mean(), u_all.std() + 1e-8
             for c in range(0, n_all, mbs):
                 idx = idx_mb[c:c + mbs]
                 w = len(idx) / n_all
@@ -388,12 +431,17 @@ def main() -> None:
                 lp_all = torch.log_softmax(masked(logits, f_mask[idx]), 1)
                 p_all = lp_all.exp()
                 ent = -(p_all * lp_all.clamp(min=-30)).sum(1).mean()
+                extra = 0.0
+                if plus is not None:  # 隠れた情報を見る価値ネット・脅威の予測（net の forward の直後に呼ぶ）
+                    vf_plus, extra, pst = plus.losses(v, f_obs[idx], f_orc[idx], f_ret[idx])
+                    for k, x in pst.items():
+                        st[k] += x * w
                 if distilling:
                     tlp = b_tlp.reshape(-1, A)[idx].float()
                     legal = f_mask[idx]
                     kl = (tlp.exp() * (tlp - lp_all)).masked_fill(~legal, 0).sum(1).mean()
                     vf = F.mse_loss(v, b_tv.reshape(-1)[idx])
-                    loss = kl + args.vf_coef * vf
+                    loss = kl + args.vf_coef * vf + extra
                     with torch.no_grad():
                         st["distill_kl"] += kl.item() * w
                         st["distill_acc"] += (lp_all.argmax(1) == tlp.argmax(1)).float().mean().item() * w
@@ -402,8 +450,15 @@ def main() -> None:
                     ratio = torch.exp(lp - f_logp[idx])
                     a_mb = (f_adv[idx] - a_mean) / a_std
                     pg = -torch.min(ratio * a_mb, ratio.clamp(1 - args.clip, 1 + args.clip) * a_mb).mean()
-                    vf = F.mse_loss(v, f_ret[idx])
-                    loss = pg + args.vf_coef * vf - ent_coef * ent
+                    if f_upgo is not None:
+                        u_mb = (f_upgo[idx] - u_mean) / u_std
+                        pu = -torch.min(ratio * u_mb, ratio.clamp(1 - args.clip, 1 + args.clip) * u_mb).mean()
+                        pg = pg + args.upgo * pu
+                        st["upgo"] += pu.item() * w
+                    vf = vf_plus if plus is not None else F.mse_loss(v, f_ret[idx])
+                    loss = args.vf_coef * vf + extra
+                    if not warming:  # 価値ネットのウォームアップ中は方策を動かさない
+                        loss = loss + pg - ent_coef * ent
                     with torch.no_grad():
                         st["pg"] += pg.item() * w
                         st["kl"] += ((ratio - 1) - torch.log(ratio)).mean().item() * w
@@ -434,22 +489,46 @@ def main() -> None:
                         print(f"GPU メモリが足りないので 1 回分を {micro[0]:,} に減らします", flush=True)
                 for k, v in mb_stats.items():
                     stats[k] += v
-                scaler.unscale_(opt)
-                torch.nn.utils.clip_grad_norm_(net.parameters(), args.max_grad_norm)
-                scaler.step(opt)
+                if not warming:  # ウォームアップ中は方策ネット（公開の価値ヘッドも）を動かさず、足した部品だけ学ぶ
+                    scaler.unscale_(opt)
+                    torch.nn.utils.clip_grad_norm_(net.parameters(), args.max_grad_norm)
+                    scaler.step(opt)
+                if opt_plus is not None:
+                    scaler.unscale_(opt_plus)
+                    torch.nn.utils.clip_grad_norm_(plus.parameters(), args.max_grad_norm)
+                    scaler.step(opt_plus)
                 scaler.update()
-                opt_steps += 1
+                opt_steps += 0 if warming else 1
                 n_mb += 1
-        update += 1
+        if plus is not None and (warming or distilling):
+            plus.warm_done += 1  # 写しの間も価値ネットは学ぶので、ウォームアップに数える
+        if not warming:
+            update += 1
         samples_total += n_s
         with torch.no_grad():
             y, p = f_ret[sel], f_val[sel]
             ev = (1 - (y - p).var() / (y.var() + 1e-8)).item()
-        row = {"update": update, "phase": "distill" if distilling else "ppo", "games": games_total, "samples": samples_total, "learn_samples": n_s,
-               **{k: v / max(1, n_mb) for k, v in stats.items()}, "explained_var": ev, "ent_coef": ent_coef,
+            pp = b_pval.reshape(-1)[sel]
+            ev_pub = (1 - (y - pp).var() / (y.var() + 1e-8)).item()
+        if vs_past["n"]:
+            pfsp.record(past_name, vs_past["w"], vs_past["n"])
+            vs_past["w"], vs_past["n"] = 0.0, 0
+        row = {"update": update, "phase": "warmup" if warming else "distill" if distilling else "ppo", "games": games_total, "samples": samples_total,
+               "learn_samples": n_s, **{k: v / max(1, n_mb) for k, v in stats.items()}, "explained_var": ev, "explained_var_public": ev_pub,
+               "ent_coef": ent_coef,
                "lr": opt.param_groups[0]["lr"], "rollout_s": round(t_roll, 2), "update_s": round(time.time() - t0 - t_roll, 2),
                "past": past_name, "time": time.time()}
         hist_f.write(json.dumps(row) + "\n")
+
+        extra_log = ""
+        if plus is not None:
+            extra_log += f"（公開 {ev_pub:.2f}" + (f"・脅威の誤差 {row['threat']:.4f}" if args.threat_aux > 0 else "") + "）"
+        if args.pfsp > 0 and pfsp.stats:
+            extra_log += "｜PFSP 苦手: " + pfsp.describe()
+        if warming:  # ウォームアップ中は更新回数を進めない（保存・評価もしない）
+            print(f"[{jst()}] 価値ネットのウォームアップ {plus.warm_done}/{args.critic_warmup}｜価値の説明率 {ev:.2f}{extra_log}"
+                  f"｜隠れた情報の価値の誤差 {row['vf_oracle']:.4f}", flush=True)
+            continue
 
         if update % args.log_every == 0:
             dt = time.time() - t_log
@@ -461,7 +540,7 @@ def main() -> None:
                     f"エントロピー {row['ent']:.3f}・KL {row['kl']:.4f}・clip {row['clipfrac']:.2f}")
             print(f"[{jst()}] 更新 {update:,}｜通算 {games_total / 1e6:.2f}M 局・{samples_total / 1e6:.1f}M 判断｜"
                   f"{games_log / dt:,.0f} 局/秒（対局 {row['rollout_s']:.1f} 秒・学習 {row['update_s']:.1f} 秒）｜席0の勝率 {s0:.1%}・平均 {mt:.1f} ターン｜"
-                  f"{what}・価値の説明率 {ev:.2f}{left}", flush=True)
+                  f"{what}・価値の説明率 {ev:.2f}{extra_log}{left}", flush=True)
             t_log, games_log = time.time(), 0
             ep_stats = {"seat0_wins": 0, "seat1_wins": 0, "draws": 0, "turns": []}
 

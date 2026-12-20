@@ -237,6 +237,7 @@ import swb_core; print('swb_core OK', whl[0].name)
     md("## スクリプト（実行するとファイルに書き出されるだけです）"),
     code("%%writefile /tmp/swb/opponent_decks.json\n" + (ROOT / "data" / "opponent_decks.json").read_text(encoding="utf-8")),
     embed(ROOT / "stage2" / "train_bc.py"),
+    embed(ROOT / "stage6" / "plus.py"),
     embed(HERE / "train_ppo.py"),
     embed(HERE / "eval_ppo.py"),
     md("## A. PPO 学習（`TRAIN_MINUTES` 分）"),

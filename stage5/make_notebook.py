@@ -135,6 +135,7 @@ else:
     code("%%writefile /content/cards.json\n" + (ROOT / "data" / "cards.json").read_text(encoding="utf-8")),
     embed(HERE / "make_ranked_decks.py"),
     embed(ROOT / "stage2" / "train_bc.py"),
+    embed(ROOT / "stage6" / "plus.py"),
     embed(ROOT / "stage3" / "train_ppo.py"),
     embed(ROOT / "stage3" / "eval_ppo.py"),
     embed(HERE / "tfnet.py"),
