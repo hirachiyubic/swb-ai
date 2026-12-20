@@ -1,7 +1,7 @@
 """段階4: gen_exit.py の棋譜（探索が選んだ手と手ごとの評価）から、方策と価値を学ぶ。
 
     python -B train_exit.py --data run/iter_002/data,run/iter_001/data --init run/iter_001/model.pt --out run/iter_002/train \
-        [--epochs 2] [--batch 4096] [--lr 2e-4] [--temp 0.1] [--value-mix 0.0]
+        [--epochs 12] [--batch 1024] [--lr 3e-4] [--patience 3] [--temp 0.1] [--value-mix 0.0]
 
 - 方策：探索の手ごとの評価 q を softmax(q / temp) にした分布を目標にした交差エントロピー（AlphaZero の訪問回数分布の代わり）。
   q が1手ぶんしかない局面は、選んだ手の one-hot。--hard 1 なら常に選んだ手の one-hot（段階2の BC と同じ）。
@@ -111,9 +111,10 @@ def main() -> None:
     ap.add_argument("--data", required=True, help="棋譜フォルダ（カンマ区切りで複数可。先頭ほど新しい）")
     ap.add_argument("--init", type=Path, required=True, help="続きから学習するネット（.pt か .onnx）")
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--epochs", type=int, default=2)
-    ap.add_argument("--batch", type=int, default=4096)
-    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--epochs", type=int, default=12)
+    ap.add_argument("--batch", type=int, default=1024)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--patience", type=int, default=3, help="検証の損失がこのエポック数だけ良くならなければ打ち切る（0 = 打ち切らない）")
     ap.add_argument("--warmup", type=int, default=200)
     ap.add_argument("--value-coef", type=float, default=1.0)
     ap.add_argument("--temp", type=float, default=0.1, help="探索の評価 q を方策の目標にするときの温度（小さいほど最善手に集中）")
@@ -170,6 +171,9 @@ def main() -> None:
             atomic_save(policy_ckpt(net, {"source": str(args.init), "stats": st}), args.out / "best.pt")
         print(f"エポック {epoch}/{args.epochs}｜検証 方策損失 {st['val_policy']:.4f}・価値誤差 {st['val_value']:.4f}・一致率 {st['val_acc']:.3f}"
               f"｜{st['seconds']} 秒{mark}", flush=True)
+        if args.patience and epoch - best_epoch >= args.patience:
+            print(f"検証の損失が {args.patience} エポック良くならないので打ち切ります", flush=True)
+            break
     (args.out / "history.json").write_text(json.dumps({"args": {k: str(v) for k, v in vars(args).items()}, "hist": hist, "best_epoch": best_epoch,
                                                         "samples": n, "dims": [h, h2]}, ensure_ascii=False, indent=1))
     final = load_model(args.out / "best.pt", "cpu")

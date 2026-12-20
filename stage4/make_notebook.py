@@ -63,7 +63,8 @@ BOOST = '1,4,5,6:2'      # 相手クラスの倍率（1 エルフ・4 ドラゴ�
 WORLDS, BEAM = 2, 8      # 対局づくりの探索の強さ（2/8 は探索 Bot の既定）
 ALPHA = 1.0              # 探索の葉の評価でのモデルの重み（1 = モデルだけ）
 PRIOR_K = 0              # >0 なら最初の手をモデルの方策の上位 k 手に絞る（4 で約 1.5 倍速いが、探索がモデルの誤りを直しにくくなる）
-EPOCHS = 2               # 1 周の学習のエポック数
+EPOCHS = 12              # 1 周の学習のエポック数の上限（検証の損失が 3 エポック良くならなければ打ち切る）
+RETRY_TRAIN = False      # True: 直前の周が置き換えにならなかったとき、その周の学習と判定を今の設定でやり直す（1 回だけ。終わったら False に戻す）
 MAX_ITERS = 0            # 今回回す周の上限（0 = 時間いっぱい）
 GATE = 0.53              # 置き換えの基準（新モデル側の勝率）
 GATE_PAIRS = 126         # 置き換え判定の対局（先後入れ替えで 2 倍＝252 局）
@@ -186,6 +187,11 @@ else:
     set_champion(INIT, 'init')
     save_state()
 
+if RETRY_TRAIN and state['history'] and not state['history'][-1]['promoted'] and state['phase'] == 'gen':
+    last = state['history'].pop()
+    state['iter'], state['phase'] = last['iter'], 'train'
+    save_state()
+    print(f"周 {last['iter']} の学習と判定をやり直します（前回の判定 {last['gate']:.1%}）。次の周の作りかけの棋譜は残り、その後で続きから", flush=True)
 gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'GPU なし'
 notify(f'{RUN} 開始（段階4・Colab）', f"周 {state['iter']}（{state['phase']}）から｜王者 {state['champion_name']}｜{hm(TOTAL_MINUTES * 60)}｜CPU {os.cpu_count()} コア・{gpu}", ['rocket'])
 stop = None
