@@ -34,6 +34,8 @@ def main() -> None:
     ap.add_argument("--threads", type=int, default=os.cpu_count())
     ap.add_argument("--worlds", type=int, default=2)
     ap.add_argument("--beam", type=int, default=8)
+    ap.add_argument("--worlds-a", type=int, help="自分側だけ探索を深くする（長考の確認用）。省略時は --worlds")
+    ap.add_argument("--beam-a", type=int, help="自分側だけのビーム幅。省略時は --beam")
     ap.add_argument("--alpha", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=24680)
     ap.add_argument("--out", type=Path)
@@ -49,6 +51,9 @@ def main() -> None:
     lock = threading.Lock()
     res: list[tuple[int, int, int]] = []  # (相手デッキ番号, 自分の席, 結果)
     errors = []
+    think_a: list[float] = []  # 自分側の 1 手の思考秒
+    wa = args.worlds_a or args.worlds
+    ba = args.beam_a or args.beam
 
     def worker(tid: int) -> None:
         nets = {s: (NetEval(sc, m, device) if m is not None else None) for s, m in models.items()}
@@ -60,7 +65,7 @@ def main() -> None:
             d = decks.pool[i % len(decks.pool)]
             seed = args.seed + i
             for me in (0, 1):
-                ta = make_teacher(sc, args.worlds, args.beam, seed * 4 + me, nets["a"], args.alpha)
+                ta = make_teacher(sc, wa, ba, seed * 4 + me, nets["a"], args.alpha)
                 tb = make_teacher(sc, args.worlds, args.beam, seed * 4 + 2 + me, nets["b"], args.alpha)
                 pair = [(decks.me[0], decks.me[1]), (d[0], d[1])] if me == 0 else [(d[0], d[1]), (decks.me[0], decks.me[1])]
                 g = sc.Game(pair[0][0], pair[0][1], pair[1][0], pair[1][1], seed)
@@ -70,8 +75,14 @@ def main() -> None:
                         acts = g.legal_actions()
                         if len(acts) == 1:
                             a = acts[0]
+                        elif g.decision_player == me:
+                            t1 = time.perf_counter()
+                            a = ta.act(g)
+                            dt = time.perf_counter() - t1
+                            with lock:
+                                think_a.append(dt)
                         else:
-                            a = (ta if g.decision_player == me else tb).act(g)
+                            a = tb.act(g)
                         _, term, trunc = g.step(a)
                         if term or trunc:
                             break
@@ -108,10 +119,15 @@ def main() -> None:
     out = {"a": args.a, "b": args.b, "games": games, "win_rate": round(wr, 4), "stderr": round(se, 4),
            "seat0": round(seat[0][0] / max(1, seat[0][1]), 4), "seat1": round(seat[1][0] / max(1, seat[1][1]), 4),
            "by_class": {k: round(v[0] / v[1], 3) for k, v in by_class.items()}, "errors": len(errors),
-           "search": f"{args.worlds}/{args.beam}", "alpha": args.alpha, "seconds": round(time.time() - t0, 1)}
+           "search": f"{args.worlds}/{args.beam}", "search_a": f"{wa}/{ba}",
+           "think_a_median": round(sorted(think_a)[len(think_a) // 2], 4) if think_a else None,
+           "think_a_p99": round(sorted(think_a)[int(len(think_a) * 0.99)], 3) if think_a else None,
+           "think_a_max": round(max(think_a), 3) if think_a else None, "alpha": args.alpha, "seconds": round(time.time() - t0, 1)}
     name = lambda s: "探索だけ" if s == "teacher" else f"探索＋{Path(s).parent.name}/{Path(s).name}"  # noqa: E731
     print(f"{name(args.a)} 対 {name(args.b)}: {wins}/{games} 勝（{wr:.1%} ± {se:.1%}、席0 {out['seat0']:.1%}・席1 {out['seat1']:.1%}）｜"
           f"{out['seconds']:.0f} 秒", flush=True)
+    if think_a:
+        print(f"自分側（探索 {wa}/{ba}）の 1 手: 中央値 {out['think_a_median']:.3f} 秒・99% {out['think_a_p99']:.2f} 秒・最大 {out['think_a_max']:.2f} 秒（{args.threads} スレッド同時）", flush=True)
     print("クラス別: " + "、".join(f"{k} {v:.0%}" for k, v in out["by_class"].items()), flush=True)
     if errors:
         print(f"失敗 {len(errors)} 局（例: {errors[0]}）", flush=True)
