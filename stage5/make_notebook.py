@@ -34,6 +34,7 @@ cells = [
 
 **A100 GPU ランタイム**（L4 でも可）を選び、下の「設定」を必要なら変えてから「ランタイム → すべてのセルを実行」を押すだけです。
 
+- **全クラス対全クラス**：両方の席に、段階3の 21 デッキ＋ランクマで実際に当たった相手のデッキ（7 クラスを同じ割合）を配ります。自分の席の `MY_DECK_FRAC`（既定 20%）はナイトメア。強さは段階3と同じく「ナイトメア対 21 デッキ」で測ります。
 - 方策のネットを、段階3の全結合（2048/1024）から **Transformer**（手札・盤面・墓地などを 1 つずつのトークンにして見比べる形）に替えて、段階3と同じ PPO 自己対戦を回します。
 - はじめの `DISTILL_UPDATES` 回（既定 300 回、A100 で 1 時間前後の見込み）は、段階3の全結合 PPO（Drive の `ppo/nm_v1/policy_latest.pt`）の手と形勢判断を写します。そのあと PPO に切り替わります。`DISTILL_UPDATES = 0` にするとゼロから PPO だけで学びます。
 - `TRAIN_MINUTES` 分たったら保存して止まり、探索 Bot（2/8）との対戦で **Transformer と全結合を同じ対局で**比べ、ランタイムを自動で切ります。
@@ -48,7 +49,10 @@ cells = [
 # 設定（必要なら変えてから「すべてのセルを実行」）
 import time; T0 = time.time()
 RUN = 'tf_v1'            # 学習の名前。同じ名前なら前回の続きから。設定を大きく変えるときは名前を変える（別フォルダに保存）
-MY_DECK = 'Nightmare-Champ'  # 自分のデッキ（opponent_decks.json の agent 名か nemesis）
+MY_DECK = 'Nightmare-Champ'  # 仕上げたいデッキ。定点評価と最後の探索 Bot 戦はこのデッキで測る（段階3と同じ条件）
+MY_DECK_FRAC = 0.2       # 学習で自分の席にこのデッキを配る割合。残りは全クラスのデッキから（全クラス対全クラス）。1.0 = 段階3と同じく固定
+REFRESH_DECKS = True     # 始めに SV AiRENA から「ランクマで当たった相手」のデッキを取り直す（失敗したら埋め込みの一覧を使う）
+MY_AGENTS = 'swbai'      # ランクマの相手を集める自分のエージェント（名前の頭か agentId、カンマ区切り）
 TRAIN_MINUTES = 480      # 今回の学習時間（8 時間）。過ぎたら保存して評価に進む。同じ RUN で実行し直すと続きから
 ENVS = 8192              # 同時対戦数（段階3と同じ）
 LEARN = 'both'           # 'both' = 両方の席を学習 / 'mine' = 自分のデッキだけ（特化）
@@ -62,7 +66,7 @@ NOTIFY_MINUTES = 60      # 途中経過を通知する間隔（分）
 """.replace("__NTFY__", NTFY_TOPIC)),
     code("""
 # 1. マシンの確認（対局は CPU、Transformer の推論と学習は GPU。A100 / L4 なら 12 コア）
-import os, subprocess
+import os, subprocess, sys
 !nproc; free -g | head -2
 !nvidia-smi --query-gpu=name,memory.total --format=csv 2>/dev/null || echo "GPU なし（CPU ランタイム）"
 if os.cpu_count() < 8:
@@ -127,11 +131,25 @@ else:
 """),
     md("## スクリプト（実行するとファイルに書き出されるだけです）"),
     code("%%writefile /content/opponent_decks.json\n" + (ROOT / "data" / "opponent_decks.json").read_text(encoding="utf-8")),
+    code("%%writefile /content/train_decks.json\n" + (ROOT / "data" / "train_decks.json").read_text(encoding="utf-8")),
+    code("%%writefile /content/cards.json\n" + (ROOT / "data" / "cards.json").read_text(encoding="utf-8")),
+    embed(HERE / "make_ranked_decks.py"),
     embed(ROOT / "stage2" / "train_bc.py"),
     embed(ROOT / "stage3" / "train_ppo.py"),
     embed(ROOT / "stage3" / "eval_ppo.py"),
     embed(HERE / "tfnet.py"),
     embed(HERE / "train_ppo_tf.py"),
+    code("""
+# 学習に使うデッキ（ランクマで当たった相手を取り直す。失敗しても埋め込みの一覧で進む）
+if REFRESH_DECKS:
+    rc = subprocess.run([sys.executable, '-B', 'make_ranked_decks.py', '--agents', MY_AGENTS, '--base', 'opponent_decks.json',
+                         '--cards', 'cards.json', '--out', 'train_decks_new.json'], cwd='/content').returncode
+    if rc == 0:
+        os.replace('/content/train_decks_new.json', '/content/train_decks.json')
+    else:
+        print('取り直せなかったので、埋め込みの一覧を使います')
+import shutil; shutil.copyfile('/content/train_decks.json', f'{RUN_DIR}/train_decks_{STAMP}.json')
+"""),
     md("## A. 学習（写し → PPO、`TRAIN_MINUTES` 分）"),
     code(RUN_LOGGED.strip("\n") + """
 
@@ -141,7 +159,8 @@ gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'GPU な�
 notify(f'{RUN} 開始（Colab・Transformer）', f"{'続きから（更新 ' + format(start_upd, ',') + ' 回）' if resume else '最初から'}｜学習 {hm(TRAIN_MINUTES * 60)}｜"
        f"CPU {os.cpu_count()} コア・{gpu}｜同時対戦 {ENVS:,}", ['rocket'])
 cmd = [sys.executable, '-B', 'train_ppo_tf.py', '--core', '/content/swb-core', '--ckpt', RUN_DIR,
-       '--decks', '/content/opponent_decks.json', '--my-deck', MY_DECK, '--envs', str(ENVS), '--learn', LEARN,
+       '--decks', '/content/train_decks.json', '--eval-decks', '/content/opponent_decks.json', '--my-deck', MY_DECK,
+       '--my-deck-frac', str(MY_DECK_FRAC), '--envs', str(ENVS), '--learn', LEARN,
        '--distill-updates', str(DISTILL_UPDATES), '--d-model', str(D_MODEL), '--layers', str(LAYERS),
        '--micro-batch', str(MICRO_BATCH), '--max-minutes', str(TRAIN_MINUTES), '--log-every', '50']
 if DISTILL_FROM:

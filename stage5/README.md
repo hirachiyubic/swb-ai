@@ -8,10 +8,21 @@ Drive の `MyDrive/swb/tf/<RUN>/` に保存し、切れても同じ操作で続�
 | --- | --- |
 | `tfnet.py` | Transformer の方策・価値ネット。入出力は段階2〜3の BCNet と同じ（obs float32[N,1792] 0〜255 → logits[N,112]・value[N]）なので、ONNX は C# の ArenaPolicyBot でそのまま動く |
 | `train_ppo_tf.py` | 写し（全結合 → Transformer）と PPO。PPO の設定・対局の器・定点評価は `stage3/train_ppo.py` をそのまま使う |
+| `make_ranked_decks.py` | SV AiRENA の公開 API から、自分のエージェント（既定は名前が `swbai` で始まるもの）がランクマで当たった相手のデッキを集め、段階3の 21 デッキと合わせて `data/train_decks.json` を作る。ノートブックは始めに取り直す |
 | `make_notebook.py` | 上の2本と `stage3/train_ppo.py`・`stage3/eval_ppo.py`・`stage2/train_bc.py`・`data/opponent_decks.json` を埋め込んだ `stage5_colab.ipynb` を作り直す |
 
 `stage3/train_ppo.py` の `load_net` は、.pt に `"arch": "tf"` があれば Transformer として読むようにした（全結合の読み方は変えていない）。
 これで `eval_ppo.py` や定点評価で、全結合と Transformer を同じ対局で比べられる。
+
+## 全クラス対全クラス
+
+段階3は自分の席が常にナイトメアで、相手は決まった 21 デッキだった。これだと相手のクラスは「ナイトメアと戦うときの打ち方」しか練習せず、
+21 デッキに無いカードは一度も見ない。段階5では両方の席に `data/train_decks.json` のデッキを配る。
+
+- デッキは段階3の 21 デッキ＋ランクマで当たった相手。2026-12-20 時点で `swbai-teacher-nm` のレート戦 60 局（相手 44 体）から新しいデッキ 21 個、合計 42 デッキ・195 種類のカード（21 デッキだけだと 138 種類）。
+- 7 クラスを同じ割合で配り、クラスの中ではデッキを同じ割合で（`--deck-weighting class`）。
+- 自分の席の 20%（`--my-deck-frac`）はナイトメアにして、仕上げたいデッキの練習が消えないようにする。1.0 にすると段階3と同じ（自分の席は固定）。
+- 定点評価と最後の探索 Bot 戦は段階3と同じ「ナイトメア対 21 デッキ」（`--eval-decks data/opponent_decks.json`）なので、数字はそのまま比べられる。
 
 ## なぜ Transformer か
 

@@ -43,6 +43,27 @@ from train_ppo import (A, OBS, Arena, Decks, atomic_save, head_to_head, hm, jst,
                        sample)
 
 
+class MixDecks:
+    """全クラス対全クラス。自分の席（Arena の my_seat）には frac の割合で固定のデッキ、残りは一覧から引く。相手の席は一覧から引く。"""
+
+    def __init__(self, base: Decks, frac: float):
+        self.base, self.frac, self.pool = base, frac, base.pool
+
+    @property
+    def me(self):
+        b = self.base
+        return b.me if b.rng.random() < self.frac else b.sample()
+
+    def sample(self):
+        return self.base.sample()
+
+    def describe(self) -> str:
+        n = {}
+        for d, w in zip(self.base.pool, self.base.weights):
+            n[d[3]] = n.get(d[3], 0) + w
+        return "、".join(f"{k} {v:.0%}" for k, v in sorted(n.items(), key=lambda x: -x[1]))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--core", type=Path, required=True)
@@ -51,9 +72,15 @@ def main() -> None:
     ap.add_argument("--distill-updates", type=int, default=300, help="写しの更新回数（0 = ゼロから PPO）")
     ap.add_argument("--init", type=Path, help="Transformer の policy_latest.pt から続ける（別の RUN に引き継ぐとき）")
     ap.add_argument("--anchor", type=Path, help="定点評価の基準（既定は --distill-from。無ければ開始時の自分）")
-    ap.add_argument("--decks", type=Path, default=HERE.parent / "data" / "opponent_decks.json")
-    ap.add_argument("--my-deck", default="Nightmare-Champ")
-    ap.add_argument("--deck-weighting", choices=("rating", "uniform"), default="rating")
+    ap.add_argument("--decks", type=Path, default=HERE.parent / "data" / "train_decks.json",
+                    help="学習で両方の席に配るデッキ（段階3の 21 デッキ＋ランクマで当たった相手。make_ranked_decks.py で作る）")
+    ap.add_argument("--eval-decks", type=Path, default=HERE.parent / "data" / "opponent_decks.json",
+                    help="定点評価の相手デッキ（段階3と同じ 21 デッキ。自分は --my-deck）")
+    ap.add_argument("--my-deck", default="Nightmare-Champ", help="定点評価で使う自分のデッキ。学習では --my-deck-frac の割合で自分の席に配る")
+    ap.add_argument("--my-deck-frac", type=float, default=0.2,
+                    help="自分の席に --my-deck を配る割合。残りは --decks から（全クラス対全クラス）。1 = 段階3と同じく自分の席は固定")
+    ap.add_argument("--deck-weighting", choices=("class", "rating", "uniform"), default="class",
+                    help="class = 7 クラスを同じ割合で、クラスの中はデッキを同じ割合で / uniform = デッキごとに同じ / rating = レートが高いほど多く")
     ap.add_argument("--deck-temp", type=float, default=200.0)
     ap.add_argument("--learn", choices=("both", "mine"), default="both")
     # ネットの形
@@ -105,7 +132,14 @@ def main() -> None:
     (args.ckpt / "pool").mkdir(exist_ok=True)
     rng = random.Random(args.seed)
     torch.manual_seed(args.seed)
-    decks = Decks(args.decks, args.my_deck, args.deck_weighting, args.deck_temp, rng)
+    base = Decks(args.decks, args.my_deck, "uniform" if args.deck_weighting == "class" else args.deck_weighting, args.deck_temp, rng)
+    if args.deck_weighting == "class":
+        per = {}
+        for d in base.pool:
+            per[d[1]] = per.get(d[1], 0) + 1
+        base.weights = [1.0 / (len(per) * per[d[1]]) for d in base.pool]
+    decks = MixDecks(base, args.my_deck_frac)
+    eval_decks = Decks(args.eval_decks, args.my_deck, "rating", 200.0, random.Random(args.seed))  # 段階3の定点評価と同じ
 
     # ---- 開始点
     last = args.ckpt / "last.pt"
@@ -154,7 +188,9 @@ def main() -> None:
     anchor = load_net(args.ckpt / "anchor.pt", device).eval()
     n_params = sum(p.numel() for p in net.parameters())
     print(f"device={device}｜Transformer d={cfg['d_model']}・{cfg['layers']} 層・{net.n_tok} トークン（{n_params / 1e6:.1f}M パラメータ）"
-          f"{'・bfloat16' if args.amp and device.type == 'cuda' else ''}｜自分のデッキ {decks.me[3]} {decks.me[2]}｜相手デッキ {len(decks.pool)} 種", flush=True)
+          f"{'・bfloat16' if args.amp and device.type == 'cuda' else ''}", flush=True)
+    print(f"デッキ {len(decks.pool)} 種（{decks.describe()}）を両方の席に配る。自分の席の {args.my_deck_frac:.0%} は {eval_decks.me[3]} {eval_decks.me[2]}"
+          f"｜定点評価は {eval_decks.me[2]} 対 {args.eval_decks.name} の {len(eval_decks.pool)} デッキ", flush=True)
     if distill_updates:
         print(f"はじめの {distill_updates:,} 更新は {args.distill_from} を写し、そのあと PPO（いま更新 {update:,}）", flush=True)
 
@@ -207,7 +243,7 @@ def main() -> None:
                     export_onnx(load_tf(torch.load(args.ckpt / src, map_location="cpu", weights_only=False)), args.ckpt / name)
             (args.ckpt / "ppo_policy.json").write_text(json.dumps({
                 "obs": "swb-core obs_v4 uint8[1792] as float32 0-255", "actions": A, "arch": "transformer", "cfg": cfg,
-                "update": update, "games": games_total, "my_deck": decks.me[2], "best_eval": best}, ensure_ascii=False, indent=1))
+                "update": update, "games": games_total, "my_deck": eval_decks.me[2], "best_eval": best}, ensure_ascii=False, indent=1))
 
     while True:
         if deadline is not None and time.time() >= deadline:
@@ -436,12 +472,12 @@ def main() -> None:
             net.eval()
             te = time.time()
             res = {"update": update, "games": games_total, "phase": row["phase"]}
-            res["vs_bc"] = head_to_head(net, anchor, decks, args.eval_games, args.threads, 777, device)
+            res["vs_bc"] = head_to_head(net, anchor, eval_decks, args.eval_games, args.threads, 777, device)
             older = [f for f in pool_files() if 0 < int(f.stem[1:]) <= update - 4 * args.snapshot_every]
             if older:
                 res["vs_past_name"] = older[-1].stem
-                res["vs_past"] = head_to_head(net, load_net(older[-1], device).eval(), decks, args.eval_games, args.threads, 778, device)
-            res["vs_random"] = head_to_head(net, None, decks, max(64, args.eval_games // 4), args.threads, 779, device)
+                res["vs_past"] = head_to_head(net, load_net(older[-1], device).eval(), eval_decks, args.eval_games, args.threads, 778, device)
+            res["vs_random"] = head_to_head(net, None, eval_decks, max(64, args.eval_games // 4), args.threads, 779, device)
             score = res["vs_bc"]["win_rate"] or 0.0
             res["best"] = score > best
             if score > best:
