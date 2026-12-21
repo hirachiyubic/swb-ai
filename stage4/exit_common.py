@@ -98,16 +98,22 @@ class Decks:
     重み = exp((レート − 最高レート) / temp)（段階3と同じ、上位に多い型ほどよく当たる近似）× クラスの倍率（boost）。
     """
 
-    def __init__(self, path: Path, my_deck: str, boost: dict[int, float], temp: float = 200.0, weighting: str = "rating"):
+    def __init__(self, path: Path, my_deck: str, boost: dict[int, float], temp: float = 200.0, weighting: str = "rating",
+                 me_from: Path | None = None):
+        """me_from を渡すと、my_deck を相手の一覧ではなくその一覧から探す。"""
         data = json.loads(Path(path).read_text(encoding="utf-8"))["decks"]
         self.pool = [(list(d["card_ids"]), int(d["class_id"]), d.get("agent", ""), d.get("class_name", CLASS_NAMES.get(int(d["class_id"]), "")),
                       d.get("rating", 0)) for d in data]
         if my_deck.lower() == "nemesis":
             self.me = ([cid for cid, n in sorted(NEMESIS_DECK.items()) for _ in range(n)], 7, "nemesis", "ネメシス", 0)
         else:
-            hit = [d for d in self.pool if d[2] == my_deck]
+            src = self.pool
+            if me_from:
+                src = [(list(d["card_ids"]), int(d["class_id"]), d.get("agent", ""), d.get("class_name", CLASS_NAMES.get(int(d["class_id"]), "")),
+                        d.get("rating", 0)) for d in json.loads(Path(me_from).read_text(encoding="utf-8"))["decks"]]
+            hit = [d for d in src if d[2] == my_deck]
             if not hit:
-                raise SystemExit(f"--my-deck {my_deck} が {path} にありません。nemesis か次のどれか: {', '.join(d[2] for d in self.pool)}")
+                raise SystemExit(f"--my-deck {my_deck} が {me_from or path} にありません。nemesis か次のどれか: {', '.join(d[2] for d in src)}")
             self.me = hit[0]
         top = max(d[4] for d in self.pool)
         w = [1.0 if weighting == "uniform" else math.exp((d[4] - top) / temp) for d in self.pool]

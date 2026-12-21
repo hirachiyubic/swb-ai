@@ -79,22 +79,42 @@ def hm(sec: float) -> str:
 
 # ---------------------------------------------------------------- デッキ
 
-class Decks:
-    """自分のデッキと相手デッキの抽選。"""
+def deck_tuple(d: dict) -> tuple:
+    return (list(d["card_ids"]), int(d["class_id"]), d.get("agent", ""), d.get("class_name", str(d["class_id"])), d.get("rating", 0))
 
-    def __init__(self, path: Path, my_deck: str, weighting: str, temp: float, rng: random.Random):
+
+class Decks:
+    """自分のデッキと相手デッキの抽選。
+
+    my_decks（デッキ一覧の JSON）を渡すと、自分の席には 1 局ごとにその中から引く（全クラスを使う学習用）。
+    重みはクラスごとに同じ割合、クラスの中はデッキごとに同じ割合。そのときの me は引くたびに変わるので、1 局の中では 1 回だけ読むこと。
+    me_from を渡すと、my_deck を相手の一覧ではなくその一覧から探す（評価で、相手の一覧に無い自分のデッキを使うとき）。
+    """
+
+    def __init__(self, path: Path, my_deck: str, weighting: str, temp: float, rng: random.Random, my_decks: Path | None = None,
+                 me_from: Path | None = None):
         data = json.loads(path.read_text(encoding="utf-8"))["decks"]
-        self.pool = [(list(d["card_ids"]), int(d["class_id"]), d.get("agent", ""), d.get("class_name", str(d["class_id"])), d.get("rating", 0))
-                     for d in data]
-        if my_deck.lower() == "nemesis":
+        self.pool = [deck_tuple(d) for d in data]
+        self.my_pool, self.my_weights = [], []
+        if my_decks:
+            self.my_pool = [deck_tuple(d) for d in json.loads(Path(my_decks).read_text(encoding="utf-8"))["decks"]]
+            if not self.my_pool:
+                raise SystemExit(f"--my-decks {my_decks} にデッキがありません")
+            n_cls: dict[int, int] = {}
+            for d in self.my_pool:
+                n_cls[d[1]] = n_cls.get(d[1], 0) + 1
+            self.my_weights = [1.0 / (len(n_cls) * n_cls[d[1]]) for d in self.my_pool]
+            self._me = self.my_pool[0]
+        elif my_deck.lower() == "nemesis":
             ids = [cid for cid, n in sorted(NEMESIS_DECK.items()) for _ in range(n)]
-            self.me = (ids, 7, "nemesis", "ネメシス", 0)
+            self._me = (ids, 7, "nemesis", "ネメシス", 0)
         else:
-            hit = [d for d in self.pool if d[2] == my_deck]
+            src = [deck_tuple(d) for d in json.loads(Path(me_from).read_text(encoding="utf-8"))["decks"]] if me_from else self.pool
+            hit = [d for d in src if d[2] == my_deck]
             if not hit:
-                names = ", ".join(d[2] for d in self.pool)
-                raise SystemExit(f"--my-deck {my_deck} が {path} にありません。nemesis か次のどれか: {names}")
-            self.me = hit[0]
+                names = ", ".join(d[2] for d in src)
+                raise SystemExit(f"--my-deck {my_deck} が {me_from or path} にありません。nemesis か次のどれか: {names}")
+            self._me = hit[0]
         if weighting == "uniform":
             w = [1.0] * len(self.pool)
         else:  # レートが高いデッキほど多く当たる（上位に多い型ほど対戦でもよく当たる、という近似）
@@ -103,6 +123,20 @@ class Decks:
         s = sum(w)
         self.weights = [x / s for x in w]
         self.rng = rng
+
+    @property
+    def me(self):
+        if self.my_pool:
+            return self.rng.choices(self.my_pool, self.my_weights)[0]
+        return self._me
+
+    def my_label(self) -> str:
+        if not self.my_pool:
+            return f"{self._me[3]} {self._me[2]}"
+        n: dict[str, int] = {}
+        for d in self.my_pool:
+            n[d[3]] = n.get(d[3], 0) + 1
+        return f"{len(self.my_pool)} デッキから 1 局ごとに（クラス均等: " + "、".join(f"{k} {v}" for k, v in n.items()) + "）"
 
     def sample(self):
         return self.rng.choices(self.pool, self.weights)[0]
@@ -215,8 +249,8 @@ def head_to_head(net_a: BCNet, net_b, decks: Decks, games: int, threads: int, se
     ar = Arena(games, threads, decks, 0.0, seed, rng)
     ar.my_seat[:] = np.arange(games) % 2  # 先後（席）を正確に半々にする
     ar.env.reconfigure_slots(list(range(games)), [
-        (decks.me[0], decks.me[1], *d[:2]) if s == 0 else (*d[:2], decks.me[0], decks.me[1])
-        for s, d in zip(ar.my_seat, (decks.sample() for _ in range(games)))], ar._seeds(games))
+        (me[0], me[1], *d[:2]) if s == 0 else (*d[:2], me[0], me[1])
+        for s, d, me in zip(ar.my_seat, (decks.sample() for _ in range(games)), (decks.me for _ in range(games)))], ar._seeds(games))
     ar.env.reset_rl_v4_into(ar.obs, ar.orc, ar.mask, ar.dp)
     finished = np.zeros(games, bool)
     result = np.zeros(games, np.int8)  # 自分から見て +1 / -1 / 0
@@ -259,6 +293,7 @@ def main() -> None:
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--decks", type=Path, default=HERE.parent / "data" / "opponent_decks.json")
     ap.add_argument("--my-deck", default="Nightmare-Champ", help="自分のデッキ（opponent_decks.json の agent 名か nemesis）")
+    ap.add_argument("--my-decks", type=Path, help="自分の席に配るデッキの一覧（JSON）。1 局ごとにクラス均等で引く（全クラスを使う学習）。指定すると --my-deck は使わない")
     ap.add_argument("--deck-weighting", choices=("rating", "uniform"), default="rating")
     ap.add_argument("--deck-temp", type=float, default=200.0, help="レート重みの温度（レート差がこの値で e 倍）")
     ap.add_argument("--learn", choices=("both", "mine"), default="both", help="自己対戦で学習に使う席（both = 両方 / mine = 自分のデッキだけ）")
@@ -305,7 +340,7 @@ def main() -> None:
     (args.ckpt / "pool").mkdir(exist_ok=True)
     rng = random.Random(args.seed)
     torch.manual_seed(args.seed)
-    decks = Decks(args.decks, args.my_deck, args.deck_weighting, args.deck_temp, rng)
+    decks = Decks(args.decks, args.my_deck, args.deck_weighting, args.deck_temp, rng, args.my_decks)
     if args.class_boost:
         print(f"相手デッキのクラスの割合（--class-boost {args.class_boost}）: {apply_class_boost(decks, args.class_boost)}", flush=True)
 
@@ -355,7 +390,7 @@ def main() -> None:
     pfsp = Pfsp(args.pfsp, rng, state.get("pfsp") if state else None)
     anchor = load_net(args.ckpt / "anchor.pt", device).eval()
     n_params = sum(p.numel() for p in net.parameters())
-    print(f"device={device}｜方策 {hidden}/{hidden2}（{n_params / 1e6:.1f}M パラメータ）｜自分のデッキ {decks.me[3]} {decks.me[2]}｜"
+    print(f"device={device}｜方策 {hidden}/{hidden2}（{n_params / 1e6:.1f}M パラメータ）｜自分のデッキ {decks.my_label()}｜"
           f"相手デッキ {len(decks.pool)} 種、多い順: {decks.describe()}", flush=True)
 
     def pool_files():
@@ -411,7 +446,7 @@ def main() -> None:
                         print(f"※ {name} を書き出せませんでした（{type(e).__name__}: {e}）。{src} は保存済みです", flush=True)
             (args.ckpt / "ppo_policy.json").write_text(json.dumps({
                 "obs": "swb-core obs_v4 uint8[1792] as float32 0-255", "actions": A, "hidden": [hidden, hidden2],
-                "update": update, "games": games_total, "my_deck": decks.me[2], "best_eval": best}, ensure_ascii=False, indent=1))
+                "update": update, "games": games_total, "my_deck": decks.my_label(), "best_eval": best}, ensure_ascii=False, indent=1))
 
     while True:
         if deadline is not None and time.time() >= deadline:

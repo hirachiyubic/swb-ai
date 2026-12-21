@@ -71,6 +71,7 @@ def main() -> None:
     ap.add_argument("--model", required=True, help="方策の .pt（カンマ区切りで複数可）")
     ap.add_argument("--decks", type=Path, default=HERE.parent / "data" / "opponent_decks.json")
     ap.add_argument("--my-deck", default="Nightmare-Champ")
+    ap.add_argument("--my-deck-file", type=Path, help="--my-deck をこの一覧から探す（相手の一覧に無いデッキを持たせるとき）")
     ap.add_argument("--pairs", type=int, default=105, help="相手ごとのペア数（先後入れ替えで 2 倍の局数）")
     ap.add_argument("--opponents", default="teacher:2:8,random")
     ap.add_argument("--workers", type=int, default=os.cpu_count())
@@ -80,7 +81,7 @@ def main() -> None:
     sys.path.insert(0, str(HERE))
     sc, _ = _setup(str(args.core))
     from train_ppo import Decks
-    decks = Decks(args.decks, args.my_deck, "uniform", 200, random.Random(0))
+    decks = Decks(args.decks, args.my_deck, "uniform", 200, random.Random(0), me_from=args.my_deck_file)
     me = (decks.me[0], decks.me[1])
     report = {"my_deck": decks.me[2], "pairs": args.pairs, "models": {}}
     with mp.get_context("spawn").Pool(args.workers) as pool:

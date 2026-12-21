@@ -30,6 +30,7 @@ def main() -> None:
     ap.add_argument("--b", default="teacher", help="相手側のネット（.pt か .onnx）。teacher ならネットなし")
     ap.add_argument("--decks", type=Path, default=Path(__file__).resolve().parent.parent / "data" / "opponent_decks.json")
     ap.add_argument("--my-deck", default="Nightmare-Champ")
+    ap.add_argument("--my-deck-file", type=Path, help="--my-deck をこの一覧から探す（相手の一覧に無いデッキを持たせるとき）")
     ap.add_argument("--pairs", type=int, default=84, help="ペア数（先後入れ替えで 2 倍の局数。21 の倍数だとデッキが均等）")
     ap.add_argument("--threads", type=int, default=os.cpu_count())
     ap.add_argument("--worlds", type=int, default=2)
@@ -45,7 +46,7 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cpu":
         torch.set_num_threads(max(1, os.cpu_count() // 4))
-    decks = Decks(args.decks, args.my_deck, {}, weighting="uniform")
+    decks = Decks(args.decks, args.my_deck, {}, weighting="uniform", me_from=args.my_deck_file)
     models = {side: (None if spec == "teacher" else prepare_net(load_model(spec), device)) for side, spec in (("a", args.a), ("b", args.b))}
     jobs = list(range(args.pairs))
     lock = threading.Lock()
