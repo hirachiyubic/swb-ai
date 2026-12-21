@@ -23,13 +23,16 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     };
 
     public ArenaTeacherBot(CardDb cards, int worlds = 2, int beam = 8, ulong seed = 0, Action<string>? log = null,
-        IReadOnlyDictionary<string, float>? weights = null, PolicyModel? valueModel = null, float valueAlpha = 1f, int? worldChunk = null)
+        IReadOnlyDictionary<string, float>? weights = null, PolicyModel? valueModel = null, float valueAlpha = 1f, int? worldChunk = null,
+        IReadOnlyDictionary<string, float>? search = null)
     {
         _cards = cards;
         _teacher = new SwbNative.Teacher(worlds, beam, seed);
         foreach (var (k, v) in weights ?? TunedWeights) _teacher.SetParam(k, v);
-        // 世界を何個ずつ探索するか（既定 4）。小さいほどメモリのピークが下がる。0 で分けない
+        // 元の探索（compact=0）で世界を何個ずつ探索するか（既定 4）。0 で分けない。既定の「局面を小さく持つ探索」では使わない
         if (worldChunk is { } wc) _teacher.SetParam("world_chunk", wc);
+        // 探索の作りの設定（compact、node_cap、reply_beam など。swb_teacher_set_param の名前）
+        foreach (var (k, v) in search ?? new Dictionary<string, float>()) _teacher.SetParam(k, v);
         if (valueModel is not null) _teacher.SetValueModel(valueModel, valueAlpha);
         _fallback = new RuleBot(cards);
         _log = log ?? (_ => { });

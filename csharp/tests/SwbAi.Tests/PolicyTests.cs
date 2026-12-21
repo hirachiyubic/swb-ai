@@ -163,4 +163,28 @@ public class TeacherTests
             Assert.Equal(0, bot.FallbackMoves);
         }
     }
+
+    [Fact]
+    public void Teacher_CompactSearchPicksTheSameMove()
+    {
+        // 局面を小さく持つ探索（既定）は、局面を丸ごと持つ元の探索（compact=0、世界を分けない）と同じ手を選ぶ
+        try { SwbNative.EnsureLoaded(); }
+        catch (DllNotFoundException) { return; }
+        foreach (var fixture in new[] { "arena_state_sim.json", "arena_state_main.json" })
+        {
+            var s = JsonSerializer.Deserialize<GameStateResponse>(
+                File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", fixture)), ArenaJson.Options)!;
+            var view = ArenaAdapter.ToView(s, Cards);
+            var pool = ArenaAdapter.ToCandidates(s, view, Cards);
+            foreach (ulong seed in new ulong[] { 1, 2, 3 })
+            {
+                using var compact = new ArenaTeacherBot(Cards, worlds: 8, beam: 16, seed: seed);
+                using var original = new ArenaTeacherBot(Cards, worlds: 8, beam: 16, seed: seed, worldChunk: 0,
+                    search: new Dictionary<string, float> { ["compact"] = 0 });
+                Assert.Equal(original.ChooseArena(s, view, pool), compact.ChooseArena(s, view, pool));
+                Assert.Equal(1, compact.SearchMoves);
+                Assert.Equal(0, compact.FallbackMoves);
+            }
+        }
+    }
 }
