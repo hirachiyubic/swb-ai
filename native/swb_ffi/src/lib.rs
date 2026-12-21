@@ -227,6 +227,8 @@ struct CallbackEval {
     f: ValueFn,
     ctx: usize,
     alpha: f32,
+    /// ビームの途中の局面（葉でないもの）にも価値を混ぜる。false なら途中は手書き評価だけ（元の動き）。
+    beam_value: bool,
     heur: Heuristic,
     failed: std::sync::atomic::AtomicBool,
     /// 同じ観測（1792 バイト）の価値は一度だけ問い合わせる。手順の前後だけ違って同じ局面に着く葉が多いため。
@@ -269,7 +271,7 @@ impl Evaluator for CallbackEval {
         self.eval_positions(&ps, out, true)
     }
     fn eval_positions(&self, items: &[EvalPosition<'_>], out: &mut [f32], leaves: bool) {
-        if !leaves {
+        if !leaves && !self.beam_value {
             return self.heur.eval_positions(items, out, false);
         }
         let n = items.len();
@@ -369,6 +371,8 @@ pub struct TeacherHandle {
     last: CompactStats,
     /// 相手の応手のさらに先を読む設定（compact のときだけ）。
     deeper: Deeper,
+    /// ビームの途中の局面にも価値を混ぜる（swb_teacher_set_param の beam_value）。
+    beam_value: bool,
 }
 
 /// 探索 Bot を作る（Python の swb_core.Teacher(worlds, beam, seed) と同じ既定値）。`swb_teacher_free` で解放。
@@ -426,6 +430,7 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             compact: true,
             last: CompactStats::default(),
             deeper: Deeper::default(),
+            beam_value: false,
         })))
     })
 }
@@ -462,6 +467,14 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
         let name = read_str(name)?;
         if !value.is_finite() {
             return Err(format!("{name} must be finite"));
+        }
+        if name == "beam_value" {
+            t.beam_value = value != 0.0;
+            if let Some(n) = t.net.as_mut() {
+                n.beam_value = t.beam_value;
+            }
+            t.lines.invalidate();
+            return Ok(0);
         }
         if name == "world_chunk" {
             if value < 0.0 {
@@ -543,6 +556,7 @@ pub unsafe extern "C" fn swb_teacher_set_value_fn(t: *mut TeacherHandle, f: Opti
             f,
             ctx: ctx as usize,
             alpha: alpha.clamp(0.0, 1.0),
+            beam_value: t.beam_value,
             heur: Heuristic { w: t.ev.w.clone() },
             failed: std::sync::atomic::AtomicBool::new(false),
             cache: Default::default(),
