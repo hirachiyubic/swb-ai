@@ -146,14 +146,21 @@ try
             if (opts.Int("world-chunk") is { } wc) teacher.SetParam("world_chunk", wc);
             foreach (var (name, v) in ParseWeights(opts.GetOrNull("search")) ?? new Dictionary<string, float>()) teacher.SetParam(name, v);
             int rounds = opts.Int("rounds") ?? 1, k = 0;
+            double total = 0, slowest = 0;
             for (int r = 0; r < rounds; r++)
                 foreach (var spec in specs)
                 {
                     using var env = new SwbNative.Env(spec);
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
                     teacher.Act(env);
+                    double sec = sw.Elapsed.TotalSeconds;
+                    total += sec;
+                    if (sec > slowest) slowest = sec;
+                    if (sec > 30) Console.WriteLine($"  {k + 1}手目: {sec:F0}秒");
                     if (++k % 100 == 0)
                         Console.WriteLine($"{k}手 RSS={Environment.WorkingSet / (1 << 20)}MB GCヒープ={GC.GetTotalMemory(false) / (1 << 20)}MB");
                 }
+            Console.WriteLine($"{k}手 平均 {total / Math.Max(k, 1):F1}秒 最大 {slowest:F0}秒 RSS={Environment.WorkingSet / (1 << 20)}MB");
             return 0;
         }
 
