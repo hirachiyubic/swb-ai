@@ -38,6 +38,9 @@ def main() -> None:
     ap.add_argument("--worlds-a", type=int, help="自分側だけ探索を深くする（長考の確認用）。省略時は --worlds")
     ap.add_argument("--beam-a", type=int, help="自分側だけのビーム幅。省略時は --beam")
     ap.add_argument("--alpha", type=float, default=1.0)
+    ap.add_argument("--swap-decks", type=int, default=0, help="1 = デッキの持ち主も入れ替える（1 ペア 4 局）。モデル同士の優劣だけを見るとき用で、互角なら 50% になる。"
+                    "0 だと --a 側がいつも自分のデッキを持つので、互角でも 50% にならない")
+    ap.add_argument("--max-minutes", type=float, default=0, help="この時間を過ぎたら新しいペアを始めない（0 = 無制限）")
     ap.add_argument("--seed", type=int, default=24680)
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
@@ -48,6 +51,10 @@ def main() -> None:
         torch.set_num_threads(max(1, os.cpu_count() // 4))
     decks = Decks(args.decks, args.my_deck, {}, weighting="uniform", me_from=args.my_deck_file)
     models = {side: (None if spec == "teacher" else prepare_net(load_model(spec), device)) for side, spec in (("a", args.a), ("b", args.b))}
+    if args.max_minutes:
+        stop_at = time.time() + args.max_minutes * 60
+    else:
+        stop_at = float("inf")
     jobs = list(range(args.pairs))
     lock = threading.Lock()
     res: list[tuple[int, int, int]] = []  # (相手デッキ番号, 自分の席, 結果)
@@ -60,15 +67,16 @@ def main() -> None:
         nets = {s: (NetEval(sc, m, device) if m is not None else None) for s, m in models.items()}
         while True:
             with lock:
-                if not jobs:
+                if not jobs or time.time() > stop_at:
                     return
                 i = jobs.pop(0)
             d = decks.pool[i % len(decks.pool)]
             seed = args.seed + i
-            for me in (0, 1):
+            for me, swap in [(0, 0), (1, 0)] + ([(0, 1), (1, 1)] if args.swap_decks else []):
+                da, db = (d, decks.me) if swap else (decks.me, d)
                 ta = make_teacher(sc, wa, ba, seed * 4 + me, nets["a"], args.alpha)
                 tb = make_teacher(sc, args.worlds, args.beam, seed * 4 + 2 + me, nets["b"], args.alpha)
-                pair = [(decks.me[0], decks.me[1]), (d[0], d[1])] if me == 0 else [(d[0], d[1]), (decks.me[0], decks.me[1])]
+                pair = [(da[0], da[1]), (db[0], db[1])] if me == 0 else [(db[0], db[1]), (da[0], da[1])]
                 g = sc.Game(pair[0][0], pair[0][1], pair[1][0], pair[1][1], seed)
                 g.reset(seed)
                 try:
@@ -99,7 +107,7 @@ def main() -> None:
     ths = [threading.Thread(target=worker, args=(k,), daemon=True) for k in range(args.threads)]
     for th in ths:
         th.start()
-    total = args.pairs * 2
+    total = args.pairs * (4 if args.swap_decks else 2)
     while any(th.is_alive() for th in ths):
         time.sleep(5)
         with lock:
@@ -120,7 +128,7 @@ def main() -> None:
     out = {"a": args.a, "b": args.b, "games": games, "win_rate": round(wr, 4), "stderr": round(se, 4),
            "seat0": round(seat[0][0] / max(1, seat[0][1]), 4), "seat1": round(seat[1][0] / max(1, seat[1][1]), 4),
            "by_class": {k: round(v[0] / v[1], 3) for k, v in by_class.items()}, "errors": len(errors),
-           "search": f"{args.worlds}/{args.beam}", "search_a": f"{wa}/{ba}",
+           "swap_decks": bool(args.swap_decks), "search": f"{args.worlds}/{args.beam}", "search_a": f"{wa}/{ba}",
            "think_a_median": round(sorted(think_a)[len(think_a) // 2], 4) if think_a else None,
            "think_a_p99": round(sorted(think_a)[int(len(think_a) * 0.99)], 3) if think_a else None,
            "think_a_max": round(max(think_a), 3) if think_a else None, "alpha": args.alpha, "seconds": round(time.time() - t0, 1)}

@@ -85,12 +85,21 @@ def count_existing(out: Path) -> tuple[int, int]:
     return ShardCounter(out).count()
 
 
-def play_game(g, teachers, me_seat: int, learn: str, rng: random.Random, explore_turns: int, explore_temp: float, max_steps: int = 4000):
+def play_game(g, teachers, me_seat: int, learn: str, rng: random.Random, explore_turns: int, explore_temp: float, max_steps: int = 4000,
+              record_all: bool = False):
+    """record_all: 価値の学習用に、合法手が1つだけの局面と「自明」の局面も残す（探索の葉はターンの切り替わりの局面なので、そこを抜かさない）。"""
     rows = []
+
+    def keep(action: int, q) -> None:
+        rows.append((np.frombuffer(g.observation_v4(), np.uint8).copy(), np.frombuffer(g.mask(), np.uint8).copy(),
+                     action, q, min(g.turn, 255), g.decision_player))
+
     for _ in range(max_steps):
         acts = g.legal_actions()
         if len(acts) == 1:
             action = acts[0]
+            if record_all and (learn == "both" or g.decision_player == me_seat):
+                keep(action, np.full(A, np.nan, np.float16))
         else:
             seat = g.decision_player
             info = teachers[seat].analyze(g)
@@ -101,12 +110,11 @@ def play_game(g, teachers, me_seat: int, learn: str, rng: random.Random, explore
                 v = np.array([x for _, x in qs], np.float64) / explore_temp
                 p = np.exp(v - v.max())
                 action = int(rng.choices(a_ids.tolist(), (p / p.sum()).tolist())[0])
-            if not info.get("trivial", False) and (learn == "both" or seat == me_seat):
+            if (record_all or not info.get("trivial", False)) and (learn == "both" or seat == me_seat):
                 q = np.full(A, np.nan, np.float16)
                 for a, x in qs:
                     q[a] = x
-                rows.append((np.frombuffer(g.observation_v4(), np.uint8).copy(), np.frombuffer(g.mask(), np.uint8).copy(),
-                             action, q, min(g.turn, 255), seat))
+                keep(action, q)
         _, term, trunc = g.step(action)
         if term or trunc:
             return rows, (g.winner if term else None), g.turn
@@ -121,6 +129,8 @@ def main() -> None:
     ap.add_argument("--decks", type=Path, default=Path(__file__).resolve().parent.parent / "data" / "opponent_decks.json")
     ap.add_argument("--my-deck", default="Nightmare-Champ")
     ap.add_argument("--boost", default="1,4,5,6:2", help="相手クラスの倍率（'1,4,5,6:2' = エルフ・ドラゴン・ナイトメア・ビショップを 2 倍、'' で倍率なし）")
+    ap.add_argument("--deck-weighting", choices=("rating", "uniform"), default="rating", help="相手デッキの引き方（uniform は段階6と同じ。クラスの倍率は --boost）")
+    ap.add_argument("--record-all", type=int, default=0, help="1 = 合法手が1つの局面と自明な局面も残す（価値の学び直し用）")
     ap.add_argument("--deck-temp", type=float, default=200.0)
     ap.add_argument("--learn", choices=("both", "mine"), default="both", help="記録する席（both = 両方 / mine = 自分のデッキだけ）")
     ap.add_argument("--target-games", type=int, default=20000, help="このフォルダの合計局数がここに達したら止める")
@@ -143,7 +153,7 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cpu":
         torch.set_num_threads(max(1, os.cpu_count() // 4))
-    decks = Decks(args.decks, args.my_deck, parse_boost(args.boost), args.deck_temp)
+    decks = Decks(args.decks, args.my_deck, parse_boost(args.boost), args.deck_temp, args.deck_weighting)
     counter = ShardCounter(args.out)
     have_games, have_samples = counter.count()
     if have_games >= args.target_games:
@@ -200,7 +210,8 @@ def main() -> None:
             g = sc.Game(pair[0][0], pair[0][1], pair[1][0], pair[1][1], seed)
             g.reset(seed)
             try:
-                rows, winner, turns = play_game(g, teachers, me_seat, args.learn, rng, args.explore_turns, args.explore_temp)
+                rows, winner, turns = play_game(g, teachers, me_seat, args.learn, rng, args.explore_turns, args.explore_temp,
+                                              record_all=bool(args.record_all))
             except Exception as e:  # 1局の失敗で全体を止めない
                 with lock:
                     st["errors"] += 1
