@@ -7,6 +7,7 @@
 - 最後に「探索＋モデルの価値」（ランクマの Bot と同じ打ち方）でも評価する。
 
     python -B stage6/make_kaggle_notebook.py [--ntfy-topic swb-ppo-xxxx] [--kaggle-user NAME]
+    python -B stage6/make_kaggle_notebook.py --preset bishop   # 自分のデッキを上位ビショップ（きんちゃく）にした版 stage6_bishop_kaggle.ipynb
 
 Colab 版（make_notebook.py）との違い:
 - Drive の代わりに、チェックポイントは Kaggle Dataset（CKPT_DATASET）に置く。Kaggle Secret の KAGGLE_API_TOKEN があれば
@@ -28,8 +29,21 @@ from notebook_common import NOTIFY_CELL, RUN_LOGGED  # noqa: E402
 ap = argparse.ArgumentParser()
 ap.add_argument("--ntfy-topic", default="swb-ppo-p2yfusaf62cz")
 ap.add_argument("--kaggle-user", default="YOUR_KAGGLE_NAME")
-ap.add_argument("--slug", default="swb-ppo-plus")
+ap.add_argument("--slug", default="")
+ap.add_argument("--preset", choices=("nightmare", "bishop"), default="nightmare")
 args = ap.parse_args()
+
+# 版ごとの違い。bishop は自分の席を上位ビショップ「きんちゃく」（レート 2001・ランキング 12 位、ランクマの setup --deck bishop と同じ 40 枚）にして、
+# いちばん新しい全結合（ppo_fcplus_u77352.onnx。ナイトメアで学習したもの）から始める。
+PRESETS = {
+    "nightmare": dict(run="fc_plus_v1", my_deck="Nightmare-Champ", deck_label="ナイトメア", init_glob="ppo_u*.onnx", init_name="ppo_u48007.onnx",
+                      out="stage6_kaggle.ipynb", kdir="kaggle", slug="swb-ppo-plus", gpu=False),
+    "bishop": dict(run="fc_bishop_v1", my_deck="きんちゃく", deck_label="ビショップ（きんちゃく・地害の兎型）", init_glob="ppo_*u*.onnx",
+                   init_name="ppo_fcplus_u77352.onnx", out="stage6_bishop_kaggle.ipynb", kdir="kaggle_bishop", slug="swb-ppo-bishop", gpu=False),
+}
+P = PRESETS[args.preset]
+if not args.slug:
+    args.slug = P["slug"]
 
 
 def md(text):
@@ -48,9 +62,9 @@ def embed(path: Path, name: str | None = None):
 SETTINGS = """
 # 設定（必要なら変えてから「Save Version → Save & Run All」）
 import time; T0 = time.time()  # セッション開始の目安（学習時間の自動計算に使う）
-RUN = 'fc_plus_v1'           # 学習の名前。同じ名前なら続きから
-MY_DECK = 'Nightmare-Champ'  # 自分のデッキ（opponent_decks.json の agent 名か nemesis）
-INIT_ONNX = ''               # 始める方策の ONNX（空なら入力の中から ppo_u*.onnx を探す。続きがあれば使わない）
+RUN = '__RUN__'           # 学習の名前。同じ名前なら続きから
+MY_DECK = '__MY_DECK__'  # 自分のデッキ（opponent_decks.json の agent 名か nemesis）
+INIT_ONNX = ''               # 始める方策の ONNX（空なら入力の中から __INIT_GLOB__ を探し、名前の数字（更新回数）がいちばん大きいもの。続きがあれば使わない）
 CLASS_BOOST = '5:2,1:2,6:1.5'  # 相手デッキのクラスの重み（5 ナイトメア・1 エルフ 2 倍、6 ビショップ 1.5 倍。ランクマで負け越し）
 PLUS = dict(oracle_critic=1, value_distill=0.5, critic_warmup=30, threat_aux=0.1, upgo=0.5, pfsp=2.0)  # 段階6の部品。0 で切れる
 SEARCH_PAIRS = 21            # 最後の「探索＋価値」の評価の対局数（先後入れ替えで 2 倍）
@@ -64,8 +78,28 @@ NTFY_TOPIC = '__NTFY__'  # スマホ通知の宛先（ntfy アプリでこの名
 NOTIFY_MINUTES = 60          # 途中経過を通知する間隔（分）
 """
 
-cells = [
-    md("""
+BISHOP_INTRO = """
+# 段階6：ビショップ使いの全結合 PPO（Kaggle 版）
+
+自分のデッキを上位ビショップ「きんちゃく」（レート 2001・ランキング 12 位の「地害の兎」型、ランクマの `setup --deck bishop` と同じ 40 枚）にして、
+いちばん新しい全結合（`ppo_fcplus_u77352.onnx`、ナイトメアで学習したもの）から追加で学習します。
+今のモデルはビショップを持たせると「探索＋モデル」で 55% ほどで、ナイトメア（75〜78%）ほど評価が効いていません。ビショップの局面を練習させてそこを伸ばします。
+
+右上の **「Save Version」→「Save & Run All (Commit)」** を押せば、ブラウザを閉じても最後まで回ります（約 11 時間）。
+
+**はじめに入力（Add Input）を 1 つ付けてください。** プロジェクトの `stage6/kaggle_bishop_input/` の中身
+（swb-core の wheel・`bundle.json`・`ppo_fcplus_u77352.onnx`・onnx の wheel）を Kaggle の「Datasets → New Dataset」で 1 つの Dataset にして、「Add Input」で付けます。
+同じ中身をまとめた `stage6/kaggle_bishop_input.zip` をそのままアップロードしても構いません（Kaggle が展開します）。
+
+- **Internet・GPU は要りません**（どちらも Off のままで回ります）。電話番号の確認をして GPU が使えるようになったら、Settings → Accelerator で「GPU T4 x2」を選ぶと速くなります。Internet を On にすると、スマホ通知と Dataset への自動保存も使えます。
+- **相手デッキ**：SV AiRENA のランキング全体＋ランクマで当たった相手（約 250 デッキ）。ナイトメア・エルフは 2 倍、ビショップ（ミラー）は 1.5 倍多めに当てます。
+- **保存**：結果は Output の `ppo/fc_bishop_v1/` に残ります。Secret の `KAGGLE_API_TOKEN` と `CKPT_DATASET`（ナイトメアとは別の名前、例 `ユーザー名/swb-ppo-bishop`）があれば Dataset にも上げるので、次回は「Save & Run All」だけで続きからです（Internet が要ります）。
+  別の学習の `policy_latest.pt` が入力にあっても、`ppo_fcplus_u77352.onnx` より進んでいなければ使いません。
+- 進み具合は ntfy でスマホに届きます（Internet が要ります。無ければ Output の `status.txt`）。
+- 最後に、ビショップを持たせて探索 Bot（2/8）と、モデル単体と「探索＋モデルの価値」（ランクマの Bot と同じ打ち方）で、新しいモデルと始めたとき（u77352）を比べます。ランクマ用の ONNX は Output の `ppo/fc_bishop_v1/ppo_policy.onnx`。
+"""
+
+INTRO = {"nightmare": """
 # 段階6：全結合 PPO（Kaggle 版、GPU なしでも回る）
 
 段階3の PPO（u48007）の続きを、段階6の部品を入れて学習します。右上の **「Save Version」→「Save & Run All (Commit)」** を押せば、ブラウザを閉じても最後まで回ります。
@@ -79,8 +113,13 @@ Kaggle の「Datasets → New Dataset」で 1 つの Dataset にして、この�
 - 学習時間はセッション上限（12 時間）から自動。結果は Output の `ppo/<RUN>/` に残ります。Secret の `KAGGLE_API_TOKEN` と `CKPT_DATASET` があれば Dataset にも上げるので、次回は「Save & Run All」だけで続きからです（Internet が要ります）。
 - 進み具合は ntfy でスマホに届きます（Internet が要ります。無ければ Output の `status.txt` で見られます）。
 - 最後に探索 Bot（2/8）と、モデル単体と「探索＋モデルの価値」（ランクマの Bot と同じ打ち方）で、新しいモデルと始めたときのモデルを比べます。ランクマ用の ONNX は Output の `ppo/<RUN>/ppo_policy.onnx`。
-"""),
-    code(SETTINGS.replace("__NTFY__", args.ntfy_topic)),
+""",
+    "bishop": BISHOP_INTRO}
+
+cells = [
+    md(INTRO[args.preset]),
+    code(SETTINGS.replace("__NTFY__", args.ntfy_topic).replace("__RUN__", P["run"]).replace("__MY_DECK__", P["my_deck"])
+         .replace("__INIT_GLOB__", P["init_glob"])),
     code("""
 # 1. マシンの確認と、場所・学習時間・同時対戦数を決める
 import os, glob, json, shutil, subprocess, sys, threading, urllib.request
@@ -152,9 +191,33 @@ if API and CKPT_DATASET:
     code("""
 # 4. 開始点を探して、作業フォルダ（Output）に用意する。優先順: last.pt（完全な続き）> policy_latest.pt（PPO の途中の方策）> ONNX > BC の best.pt
 import torch
+import fnmatch, zipfile
 SEARCH = [p for p in (DL, INP) if p.exists()]
+def walk_files(root):   # Kaggle の入力はリンクのこともあるので、リンクの先もたどる
+    for d, _, fs in os.walk(root, followlinks=True):
+        for f in fs:
+            yield Path(d) / f
+UNZ = KROOT / 'tmp' / 'input_unzipped'   # zip のまま入っていたら展開して探す
+for z in [p for root in SEARCH for p in walk_files(root) if p.suffix == '.zip']:
+    try:
+        zipfile.ZipFile(z).extractall(UNZ / z.stem); print('展開しました:', z)
+    except Exception as e:
+        print('展開できません:', z, e)
+if UNZ.exists():
+    SEARCH.append(UNZ)
+def show_inputs():
+    print('入力（/kaggle/input）の中身:')
+    n = 0
+    for f in (walk_files(INP) if INP.exists() else []):
+        print('  ', f); n += 1
+        if n >= 50:
+            print('   …'); break
+    if n == 0:
+        print('   （空です。右のパネルの「Add Input」で Dataset を付けてください）')
+def find(name):
+    return sorted({p for root in SEARCH for p in walk_files(root) if fnmatch.fnmatch(p.name, name)})
 def pip_wheels(pattern, pkg):   # 入力の wheel を入れる（Python の版に合うものが入る）。無ければネットから
-    for w in [p for root in SEARCH for p in sorted(root.rglob(pattern))]:
+    for w in find(pattern):
         if subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps', '--force-reinstall', str(w)], capture_output=True).returncode == 0:
             print(pkg, '←', w.name); return True
     if NET_OK:
@@ -172,8 +235,6 @@ def load(p):
     except Exception as e:
         print('読めません:', p, e); return {}
 
-def find(name):
-    return [p for root in SEARCH for p in sorted(root.rglob(name))]
 
 def run_of(st):
     return Path(str(st.get('args', {}).get('ckpt', ''))).name
@@ -199,7 +260,13 @@ for p in find('last.pt'):
     print(f'  last.pt: {p}（更新 {upd:,} 回、RUN={run_of(st) or "?"}）')
     if run_of(st) in (RUN, '') and upd > full_upd:
         full, full_upd = p, upd
-warm, warm_upd = None, max(have, full_upd)
+def upd_of(p):
+    return int(''.join(c for c in Path(p).stem if c.isdigit()) or 0)
+onx = [Path(INIT_ONNX)] if INIT_ONNX else sorted(find('__INIT_GLOB__'), key=upd_of)
+onx_upd = upd_of(onx[-1]) if onx else -1
+if onx:
+    print(f'  ONNX: {onx[-1]}（更新 {onx_upd:,} 回）')
+warm, warm_upd = None, max(have, full_upd, onx_upd)   # 別の学習の policy_latest.pt は、始める ONNX より進んでいるときだけ使う
 for p in find('policy_latest.pt'):
     upd = load(p).get('update', -1)
     print(f'  policy_latest.pt: {p}（更新 {upd:,} 回）')
@@ -221,13 +288,12 @@ elif have >= 0:
 def onnx_to_pt(src, dst):   # 段階3の ONNX（BCNet）から重みを戻す
     import onnx, onnx.numpy_helper as nh
     w = {i.name: torch.from_numpy(nh.to_array(i).copy()) for i in onnx.load(str(src)).graph.initializer}
-    upd = int(''.join(c for c in Path(src).stem if c.isdigit()) or 0)
+    upd = upd_of(src)
     torch.save({'model': {k: w[k] for k in ('body.0.weight', 'body.0.bias', 'body.2.weight', 'body.2.bias', 'policy.weight', 'policy.bias', 'value.weight', 'value.bias')},
                 'args': {'hidden': w['body.0.weight'].shape[0], 'hidden2': w['body.2.weight'].shape[0]}, 'update': upd, 'source': str(src)}, dst)
 
 resume = (RUN_DIR / 'last.pt').exists()
 if not resume and not INIT:
-    onx = [Path(INIT_ONNX)] if INIT_ONNX else sorted(find('ppo_u*.onnx'), key=lambda p: int(''.join(c for c in p.stem if c.isdigit()) or 0))
     if onx:
         INIT = str(KROOT / 'tmp' / 'init_from_onnx.pt'); Path(INIT).parent.mkdir(parents=True, exist_ok=True)
         onnx_to_pt(onx[-1], INIT)
@@ -238,6 +304,7 @@ if not resume and not INIT:
         print('見つけた best.pt:', [str(p) for p in c])
         BC_INIT = str(c[0]) if c else ''
     if not BC_INIT:
+        show_inputs()
         raise SystemExit('続き（last.pt / policy_latest.pt）も BC の best.pt も見つかりません。Dataset に入れて、右の Add Input で付けてください')
     INIT = BC_INIT
     print('BC から始めます:', BC_INIT)
@@ -387,20 +454,23 @@ notify(f'{RUN} 完了', text, ['white_check_mark'])
 """),
 ]
 
+for c in cells:   # 版ごとの値を埋める
+    c["source"] = [ln.replace("__INIT_GLOB__", P["init_glob"]) for ln in c["source"]]
+
 nb = {"cells": cells,
       "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
-                   "language_info": {"name": "python"}, "kaggle": {"accelerator": "none", "isInternetEnabled": False,
-                                                                  "isGpuEnabled": False, "language": "python", "sourceType": "notebook"}},
+                   "language_info": {"name": "python"}, "kaggle": {"accelerator": "nvidiaTeslaT4" if P["gpu"] else "none", "isInternetEnabled": P["gpu"],
+                                                                  "isGpuEnabled": P["gpu"], "language": "python", "sourceType": "notebook"}},
       "nbformat": 4, "nbformat_minor": 4}
-out = HERE / "stage6_kaggle.ipynb"
+out = HERE / P["out"]
 out.write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 print(out)
 
 # Kaggle API で push（起動）するときの設定。kaggle kernels push -p stage6/kaggle
-kdir = HERE / "kaggle"
+kdir = HERE / P["kdir"]
 kdir.mkdir(exist_ok=True)
 (kdir / "kernel-metadata.json").write_text(json.dumps({
-    "id": f"{args.kaggle_user}/{args.slug}", "title": args.slug, "code_file": "../stage6_kaggle.ipynb", "language": "python",
-    "kernel_type": "notebook", "is_private": True, "enable_gpu": False, "enable_internet": False,
+    "id": f"{args.kaggle_user}/{args.slug}", "title": args.slug, "code_file": "../" + P["out"], "language": "python",
+    "kernel_type": "notebook", "is_private": True, "enable_gpu": P["gpu"], "enable_internet": P["gpu"],
     "dataset_sources": [], "competition_sources": [], "kernel_sources": [], "model_sources": []}, indent=1) + "\n", encoding="utf-8")
 print(kdir / "kernel-metadata.json")
