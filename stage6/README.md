@@ -44,3 +44,15 @@ Colab では **`stage6_colab.ipynb` を A100（L4 だと Transformer が遅い�
 - 最後の「探索＋価値」の評価がデッキの一覧を見つけられなかった不具合を直した（`--decks` を渡す）。
 - 手元で Colab をまねて（Drive・GPU を差し替え）、学習 → 評価（単体・探索＋価値）→ まとめ → 切断まで通した。
 - Kaggle 版（`stage6_kaggle.ipynb`）も同じ中身で作った。GPU なし・Internet なしでも、入力に wheel・`bundle.json`・`ppo_u48007.onnx` を付ければ回る（手元で確認）。
+
+## 苦手クラスに寄せた追加学習（stage6_focus_colab.ipynb）
+
+`python -B stage6/make_notebook.py --focus` で作る。設定は本体と同じで、違うのは次の 4 つだけ。
+
+- `FC_INIT` は Drive の `ppo/fc_plus_v1/policy_latest.pt`（その日の全結合）、`FC_RUN` は `fc_focus_nmbi`（元の学習には触らない）
+- `FOCUS_CLASSES = '5,6'`：ナイトメアとビショップは、取り直したデッキ一覧のうちレート上位 `FOCUS_TOP`（15）個だけ残す。
+  ほかのクラスはそのまま残し、相手の `FOCUS_SHARE`（6 割）が寄せたクラスになるように `CLASS_BOOST` を自動で置き換える（`make_focus_decks.py`）
+- `TRAIN_MINUTES = 240`
+- 最後に、寄せたクラスの上位デッキ（と自分のデッキ）だけを相手に「新しいモデル対始めたモデル」を探索 2/8 で直接対戦させ、`focus_new_vs_start` として通知と results に残す
+
+本体のノートブックでも `FOCUS_CLASSES` を書けば同じことができる（既定は空で、寄せない）。

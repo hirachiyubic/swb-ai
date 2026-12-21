@@ -6,6 +6,9 @@ import json
 import sys
 from pathlib import Path
 
+# --focus: 苦手クラス（レート上位のナイトメア・ビショップ）に寄せた追加学習用（stage6_focus_colab.ipynb）
+FOCUS = "--focus" in sys.argv
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "stage3"))
@@ -72,6 +75,8 @@ FC_ENVS, TF_ENVS = 0, 0       # 同時対戦数。0 = 自動（全結合だけ�
 FC_DEVICE = 'cuda'        # 全結合のネットの計算場所。'cpu' にもできるが遅い（上の説明）
 MY_DECK = 'Nightmare-Champ'
 CLASS_BOOST = '5:2,1:2,6:1.5'  # 相手デッキのクラスの重み（5 ナイトメア・1 エルフ 2 倍、6 ビショップ 1.5 倍。ランクマで負け越し）。'' で無し
+FOCUS_CLASSES = ''        # 寄せるクラス（例 '5,6' = ナイトメアとビショップ）。そのクラスはレート上位 FOCUS_TOP 個だけ残し、相手の FOCUS_SHARE をそのクラスにする（CLASS_BOOST は自動で置き換え）
+FOCUS_TOP, FOCUS_SHARE = 15, 0.6
 PLUS = dict(oracle_critic=1, value_distill=0.5, critic_warmup=30, threat_aux=0.1, upgo=0.5, pfsp=2.0)  # 今回の部品。0 で切れる
 REFRESH_DECKS = True      # 始めに SV AiRENA からデッキを取り直す（ランキングに載っている全エージェント＋ランクマで当たった相手）
 MY_AGENTS = 'swbai'
@@ -167,6 +172,7 @@ print('Transformer:', '続きから ' + TF_DIR if tf_resume else ('段階5の続
     code("%%writefile /content/train_decks.json\n" + (ROOT / "data" / "train_decks_all.json").read_text(encoding="utf-8")),
     code("%%writefile /content/cards.json\n" + (ROOT / "data" / "cards.json").read_text(encoding="utf-8")),
     embed(ROOT / "stage5" / "make_ranked_decks.py"),
+    embed(HERE / "make_focus_decks.py"),
     embed(ROOT / "stage2" / "train_bc.py"),
     embed(HERE / "plus.py"),
     embed(ROOT / "stage3" / "train_ppo.py"),
@@ -177,6 +183,7 @@ print('Transformer:', '続きから ' + TF_DIR if tf_resume else ('段階5の続
     embed(ROOT / "stage4" / "eval_exit.py"),
     code("""
 # 学習に使うデッキ（ランクマで当たった相手を取り直す。失敗しても埋め込みの一覧で進む）
+import json
 if REFRESH_DECKS:
     rc = subprocess.run([sys.executable, '-B', 'make_ranked_decks.py', '--agents', MY_AGENTS, '--base', 'opponent_decks.json',
                          '--cards', 'cards.json', '--leaderboard-top', '5000', '--out', 'train_decks_new.json'], cwd='/content').returncode
@@ -184,6 +191,15 @@ if REFRESH_DECKS:
         os.replace('/content/train_decks_new.json', '/content/train_decks.json')
     else:
         print('取り直せなかったので、埋め込みの一覧を使います')
+if FOCUS_CLASSES:   # 苦手クラスの上位デッキに寄せる
+    r = subprocess.run([sys.executable, '-B', 'make_focus_decks.py', '--decks', 'train_decks.json', '--cards', 'cards.json', '--classes', FOCUS_CLASSES,
+                        '--top', str(FOCUS_TOP), '--share', str(FOCUS_SHARE), '--my-deck', MY_DECK, '--out', 'train_decks_focus.json',
+                        '--eval-out', 'focus_eval_decks.json'], cwd='/content')
+    if r.returncode != 0:
+        raise SystemExit('寄せたデッキ一覧を作れませんでした（上のエラーを見てください）')
+    os.replace('/content/train_decks_focus.json', '/content/train_decks.json')
+    CLASS_BOOST = json.load(open('/content/train_decks.json'))['class_boost']
+    print('CLASS_BOOST を置き換えました:', CLASS_BOOST)
 import shutil; shutil.copyfile('/content/train_decks.json', f'{LOGS}/train_decks_{STAMP}.json')
 """),
     md("## A. 学習（2 つを同時に、`TRAIN_MINUTES` 分）"),
@@ -261,6 +277,10 @@ models = ','.join(cands.values())
 # 2) 探索＋モデルの価値（ランクマの Bot と同じ打ち方）対 探索だけ
 for k, p in cands.items():
     !cd /content && python -B eval_exit.py --core /content/swb-core --a {p} --b teacher --my-deck {MY_DECK} --decks /content/opponent_decks.json --pairs {SEARCH_PAIRS} --out /content/search_{k}.json 2>&1 | grep -v -i warn | tee -a {LOGS}/eval_{STAMP}.log
+# 3) 寄せたときは、寄せたクラスの上位デッキだけを相手に、新しいモデルと始めたモデルを直接対戦（探索つき）
+if FOCUS_CLASSES and 'fc' in cands and 'start' in cands:
+    fp, fa, fb = 2 * FOCUS_TOP * len(FOCUS_CLASSES.split(',')), cands['fc'], cands['start']
+    !cd /content && python -B eval_exit.py --core /content/swb-core --a {fa} --b {fb} --my-deck {MY_DECK} --decks /content/focus_eval_decks.json --pairs {fp} --out /content/focus_h2h.json 2>&1 | grep -v -i warn | tee -a {LOGS}/eval_{STAMP}.log
 """),
     code("""
 # 結果をまとめて Drive に保存し、表示（この出力を貼って返してください）。ランクマ用の ONNX も results/ に写す。そのあとランタイムを切る
@@ -283,6 +303,9 @@ try:
         if os.path.exists(p):
             r = json.load(open(p))
             summary['search_plus_value_vs_teacher'][k] = r.get('win_rate', r)
+    if os.path.exists('/content/focus_h2h.json'):
+        r = json.load(open('/content/focus_h2h.json'))
+        summary['focus_new_vs_start'] = {'win_rate': r['win_rate'], 'games': r['games'], 'by_class': r['by_class']}
     for name, d in (('fc', FC_DIR), ('tf', TF_DIR)):
         if os.path.exists(f'{d}/ppo_policy.onnx'):
             u = summary['runs'].get(name, {}).get('updates', 0)
@@ -291,6 +314,7 @@ try:
     json.dump({'summary': summary, 'eval': ev}, open(path, 'w'), indent=2, ensure_ascii=False)
     print(path); print(json.dumps(summary, indent=1, ensure_ascii=False))
     text = (f"単体 {json.dumps(summary['model_vs_teacher'], ensure_ascii=False)}\\n探索＋価値 {json.dumps(summary['search_plus_value_vs_teacher'], ensure_ascii=False)}\\n"
+            + (f"寄せたクラスで新対始め {json.dumps(summary['focus_new_vs_start'], ensure_ascii=False)}\\n" if 'focus_new_vs_start' in summary else '')
             + status_text())
     write_status('完了', text)
     notify('段階6 完了（Colab）', text, ['white_check_mark'])
@@ -309,6 +333,25 @@ finally:
 nb = {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "A100"},
                                    "kernelspec": {"display_name": "Python 3", "name": "python3"}, "language_info": {"name": "python"}},
       "nbformat": 4, "nbformat_minor": 0}
-out = HERE / "stage6_colab.ipynb"
+if FOCUS:
+    cfg = next(c for c in cells if c["cell_type"] == "code" and any("FC_RUN = " in x for x in c["source"]))
+    src = "".join(cfg["source"])
+    for a, b in (("FC_RUN = 'fc_plus_v1'", "FC_RUN = 'fc_focus_nmbi'"),
+                 ("FC_INIT = ''", "FC_INIT = '/content/drive/MyDrive/swb/ppo/fc_plus_v1/policy_latest.pt'"),
+                 ("TRAIN_MINUTES = 480", "TRAIN_MINUTES = 240"),
+                 ("FOCUS_CLASSES = ''", "FOCUS_CLASSES = '5,6'")):
+        assert a in src, a
+        src = src.replace(a, b)
+    cfg["source"] = src.splitlines(keepends=True)
+    cells[0] = md("""
+# 段階6（寄せ）：レート上位のナイトメアとビショップに寄せて追加学習
+
+今日の全結合（`ppo/fc_plus_v1/policy_latest.pt`）から始め、相手の 6 割をランキング上位のナイトメア 15 個・ビショップ 15 個にして 4 時間学習します。
+残りの 4 割はほかのクラスのまま当てるので、ほかのクラスへの強さを忘れにくくしています。保存先は Drive `swb/ppo/fc_focus_nmbi/` で、元の学習には触りません。
+
+**L4 か A100 の GPU ランタイム**を選び、「ランタイム → すべてのセルを実行」を押すだけです。
+最後に、寄せたクラスの上位デッキだけを相手に「新しいモデル対始めたモデル」を探索つきで直接対戦させ、結果を通知と Drive `swb/results/` に残します。50% を超えていれば、そのクラスに強くなっています。
+""")
+out = HERE / ("stage6_focus_colab.ipynb" if FOCUS else "stage6_colab.ipynb")
 out.write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 print(out)
