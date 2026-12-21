@@ -163,7 +163,7 @@ try
         default:
             Console.WriteLine("""
                 swbai <command> [options]
-                  setup  [--deck nightmare|royal|nemesis] [--deck-name N] [--agent-name N]
+                  setup  [--deck nightmare|royal|bishop|nemesis] [--deck-name N] [--agent-name N]
                                                             40枚のデッキを登録してエージェントを作る（SVA_USER_KEY）
                   agents                                    自分のエージェント一覧（SVA_USER_KEY）
                   play   [--games N] [--room KEY] [--bot rule|random|policy|teacher] [--model bc_policy.onnx]

@@ -30,15 +30,25 @@ public static class Decks
         [11024110] = 3,
     };
 
+    /// <summary>SV AiRENA 上位のビショップ「きんちゃく」（レート 2001、ランキング 12 位）と同じ40枚（2026-12-21 時点）。
+    /// 上位50体のビショップ7体のうち4体がほぼ同じ構成（35〜40枚が共通）の「地害の兎」型。</summary>
+    public static readonly IReadOnlyDictionary<int, int> Bishop = new Dictionary<int, int>
+    {
+        [10061210] = 2, [10062210] = 2, [10861110] = 3, [10861120] = 2, [10863110] = 3,
+        [10864120] = 3, [10962120] = 3, [11002110] = 3, [11061110] = 3, [11062110] = 3,
+        [11062120] = 1, [11062310] = 3, [11063110] = 3, [11063310] = 3, [11064110] = 3,
+    };
+
     public const int NemesisClassId = 7;
 
-    /// <summary>名前（nemesis / nightmare / royal）からデッキを引く。</summary>
+    /// <summary>名前（nemesis / nightmare / royal / bishop）からデッキを引く。</summary>
     public static IReadOnlyDictionary<int, int> ByName(string name) => name.ToLowerInvariant() switch
     {
         "nemesis" => Nemesis,
         "nightmare" => Nightmare,
         "royal" => Royal,
-        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal のどれかです（{name}）"),
+        "bishop" => Bishop,
+        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop のどれかです（{name}）"),
     };
 
     public static List<int> Expand(IReadOnlyDictionary<int, int> deck) =>

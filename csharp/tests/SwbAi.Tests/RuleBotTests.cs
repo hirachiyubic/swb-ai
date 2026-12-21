@@ -113,3 +113,21 @@ public class RuleBotTests
         Assert.Equal(positive, s > 0);
     }
 }
+
+public class DeckTests
+{
+    [Theory]
+    [InlineData("nemesis")]
+    [InlineData("nightmare")]
+    [InlineData("royal")]
+    [InlineData("bishop")]
+    public void Deck_Has40KnownCardsAndAtMost3Copies(string name)
+    {
+        var deck = Decks.ByName(name);
+        Assert.Equal(40, deck.Values.Sum());
+        Assert.All(deck.Values, n => Assert.InRange(n, 1, 3));
+        var cards = CardDb.LoadDefault();
+        if (cards.Count == 0) return;
+        Assert.All(deck.Keys, id => Assert.NotNull(cards.Get(id)));
+    }
+}
