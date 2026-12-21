@@ -23,11 +23,13 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     };
 
     public ArenaTeacherBot(CardDb cards, int worlds = 2, int beam = 8, ulong seed = 0, Action<string>? log = null,
-        IReadOnlyDictionary<string, float>? weights = null, PolicyModel? valueModel = null, float valueAlpha = 1f)
+        IReadOnlyDictionary<string, float>? weights = null, PolicyModel? valueModel = null, float valueAlpha = 1f, int? worldChunk = null)
     {
         _cards = cards;
         _teacher = new SwbNative.Teacher(worlds, beam, seed);
         foreach (var (k, v) in weights ?? TunedWeights) _teacher.SetParam(k, v);
+        // 世界を何個ずつ探索するか（既定 4）。小さいほどメモリのピークが下がる。0 で分けない
+        if (worldChunk is { } wc) _teacher.SetParam("world_chunk", wc);
         if (valueModel is not null) _teacher.SetValueModel(valueModel, valueAlpha);
         _fallback = new RuleBot(cards);
         _log = log ?? (_ => { });

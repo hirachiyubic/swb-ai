@@ -140,4 +140,27 @@ public class TeacherTests
         Assert.Equal(1, bot.SearchMoves);
         Assert.Equal(0, bot.FallbackMoves);
     }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Teacher_SearchesWorldsInChunks(int worldChunk)
+    {
+        // 世界を分けて探索しても（8 世界を 2 つずつ・3 つずつ）、分けないときと同じく AiRENA の合法手を選ぶ
+        try { SwbNative.EnsureLoaded(); }
+        catch (DllNotFoundException) { return; }
+        foreach (var fixture in new[] { "arena_state_sim.json", "arena_state_main.json" })
+        {
+            var s = JsonSerializer.Deserialize<GameStateResponse>(
+                File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", fixture)), ArenaJson.Options)!;
+            using var bot = new ArenaTeacherBot(Cards, worlds: 8, beam: 8, worldChunk: worldChunk);
+            var view = ArenaAdapter.ToView(s, Cards);
+            var pool = ArenaAdapter.ToCandidates(s, view, Cards);
+            int i = bot.ChooseArena(s, view, pool);
+            Assert.InRange(i, 0, pool.Count - 1);
+            Assert.Equal(1, bot.SearchMoves);
+            Assert.Equal(0, bot.FallbackMoves);
+        }
+    }
 }

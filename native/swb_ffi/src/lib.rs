@@ -19,7 +19,7 @@ use swb_core::search::determinize::Belief;
 use swb_core::search::eval::{EvalPosition, Evaluator, Heuristic, Weights};
 use swb_core::engine::Engine;
 use swb_core::search::plan::PlanCfg;
-use swb_core::search::teacher::{analyze_with, make_pool, LineCache, TeacherCfg};
+use swb_core::search::teacher::{analyze_with, make_pool, Analysis, LineCache, TeacherCfg};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -215,6 +215,9 @@ unsafe fn eval_env(env: &mut Env, obs_out: *mut u8, mask_out: *mut u8) -> Result
 
 /// 葉の局面の価値をホスト（C# の ONNX など）に問い合わせるコールバック。
 /// obs は n 行 × 1792 バイト（V4 観測、手番側の視点）。out に n 個の価値（手番側から見た -1〜1）を書き、成功で 0 を返す。
+/// 価値コールバック1回に渡す局面数の上限。
+pub const VALUE_BATCH: usize = 4096;
+
 pub type ValueFn = extern "C" fn(ctx: *mut std::ffi::c_void, obs: *const u8, n: i32, out: *mut f32) -> i32;
 
 struct CallbackEval {
@@ -248,31 +251,35 @@ impl Evaluator for CallbackEval {
             return;
         }
         let osz = swb_core::obs_v4::OBS_V4_SIZE;
-        let mut buf = vec![0u8; n * osz];
-        let mut flips = Vec::with_capacity(n);
-        for (p, dst) in items.iter().zip(buf.chunks_exact_mut(osz)) {
-            match p.encode_value(dst) {
-                Ok(f) => flips.push(f),
-                Err(_) => {
-                    self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                    out.fill(f32::NAN);
-                    return;
-                }
-            }
-        }
         let mut heur = vec![0f32; n];
         if self.alpha < 1.0 {
             self.heur.eval_positions(items, &mut heur, true);
         }
-        let mut vals = vec![0f32; n];
-        if (self.f)(self.ctx as *mut std::ffi::c_void, buf.as_ptr(), n as i32, vals.as_mut_ptr()) != 0 {
-            self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-            out.fill(f32::NAN);
-            return;
-        }
-        for j in 0..n {
-            let v = if flips[j] { -vals[j] } else { vals[j] };
-            out[j] = self.alpha * v + (1.0 - self.alpha) * heur[j];
+        // コールバックには VALUE_BATCH 局面ずつ渡す（一度に渡す量で受け側のメモリのピークが決まるため）
+        let mut buf = vec![0u8; n.min(VALUE_BATCH) * osz];
+        let mut vals = vec![0f32; n.min(VALUE_BATCH)];
+        for (start, part) in items.chunks(VALUE_BATCH).enumerate().map(|(i, c)| (i * VALUE_BATCH, c)) {
+            let m = part.len();
+            let mut flips = Vec::with_capacity(m);
+            for (p, dst) in part.iter().zip(buf.chunks_exact_mut(osz)) {
+                match p.encode_value(dst) {
+                    Ok(f) => flips.push(f),
+                    Err(_) => {
+                        self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                        out.fill(f32::NAN);
+                        return;
+                    }
+                }
+            }
+            if (self.f)(self.ctx as *mut std::ffi::c_void, buf.as_ptr(), m as i32, vals.as_mut_ptr()) != 0 {
+                self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                out.fill(f32::NAN);
+                return;
+            }
+            for j in 0..m {
+                let v = if flips[j] { -vals[j] } else { vals[j] };
+                out[start + j] = self.alpha * v + (1.0 - self.alpha) * heur[start + j];
+            }
         }
     }
     fn win_value(&self) -> f32 {
@@ -289,6 +296,8 @@ pub struct TeacherHandle {
     lines: LineCache,
     seed: u64,
     calls: u64,
+    /// 一度に探索する世界の数（0 で分けない）。探索が同時に抱える局面数、つまりメモリのピークを抑える。
+    world_chunk: usize,
 }
 
 /// 探索 Bot を作る（Python の swb_core.Teacher(worlds, beam, seed) と同じ既定値）。`swb_teacher_free` で解放。
@@ -342,6 +351,7 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             lines: LineCache::default(),
             seed,
             calls: 0,
+            world_chunk: DEFAULT_WORLD_CHUNK,
         })))
     })
 }
@@ -378,6 +388,14 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
         let name = read_str(name)?;
         if !value.is_finite() {
             return Err(format!("{name} must be finite"));
+        }
+        if name == "world_chunk" {
+            if value < 0.0 {
+                return Err("world_chunk must be >= 0".into());
+            }
+            t.world_chunk = value as usize;
+            t.lines.invalidate();
+            return Ok(0);
         }
         let w = &mut t.ev.w;
         match name {
@@ -421,6 +439,90 @@ pub unsafe extern "C" fn swb_teacher_set_value_fn(t: *mut TeacherHandle, f: Opti
     })
 }
 
+/// 既定では世界を 4 つずつ探索する。
+pub const DEFAULT_WORLD_CHUNK: usize = 4;
+
+/// `analyze_with` を世界 `chunk` 個ずつに分けて呼び、行動ごとの平均値を世界数で重みづけて合わせる。
+///
+/// swb-core は全世界の葉（局面の複製）を同時に持つので、メモリのピークは世界数に比例する
+/// （16 世界・ビーム 64 で数 GB、32 世界・ビーム 128 で 16GB 超）。分けて探索するとピークは `chunk` 世界ぶんで済む。
+/// 各世界の探索と採点は独立なので、合わせた平均は一度に探索したときと同じ推定になる（世界の乱数だけが変わる）。
+/// `chunk` が 0 か世界数以上なら、これまでどおり 1 回で探索する。
+fn analyze_chunked(
+    env: &mut Env,
+    cfg: &TeacherCfg,
+    belief: &Belief,
+    ev: &dyn Evaluator,
+    seed: u64,
+    visited: &std::collections::HashSet<u64>,
+    chunk: usize,
+) -> Analysis {
+    if chunk == 0 || cfg.worlds <= chunk {
+        return analyze_with(env, cfg, belief, ev, seed, visited);
+    }
+    let mut parts: Vec<(usize, Analysis)> = vec![];
+    let mut left = cfg.worlds;
+    let mut i = 0u64;
+    while left > 0 {
+        let n = left.min(chunk);
+        let mut c = cfg.clone();
+        c.worlds = n;
+        let out = analyze_with(env, &c, belief, ev, seed ^ i.wrapping_mul(0xD1B5_4A32_D192_ED03), visited);
+        // 失敗、または探索の要らない局面（合法手が 1 つ、マリガン）はそのまま返す
+        if out.error().is_some() || out.trivial {
+            return out;
+        }
+        parts.push((n, out));
+        left -= n;
+        i += 1;
+    }
+    let scored: Vec<&(usize, Analysis)> = parts.iter().filter(|(_, a)| !a.q.is_empty()).collect();
+    if scored.is_empty() {
+        return parts.swap_remove(0).1;
+    }
+    let mut actions: Vec<u16> = scored.iter().flat_map(|(_, a)| a.q.iter().map(|(x, _)| *x)).collect();
+    actions.sort_unstable();
+    actions.dedup();
+    let total: f32 = scored.iter().map(|(n, _)| *n as f32).sum();
+    let mut q: Vec<(u16, f32)> = Vec::with_capacity(actions.len());
+    for &a in &actions {
+        let mut sum = 0f32;
+        for (n, part) in &scored {
+            // その世界群で評価されなかった行動は最悪値で数える（全世界リーサルの世界群では負け扱い）
+            let floor = if part.all_lethal {
+                -part.q.iter().map(|(_, v)| *v).fold(f32::NEG_INFINITY, f32::max)
+            } else {
+                part.q.iter().map(|(_, v)| *v).fold(f32::INFINITY, f32::min)
+            };
+            let v = part.q.iter().find(|(x, _)| *x == a).map_or(floor, |(_, v)| *v);
+            sum += *n as f32 * v;
+        }
+        q.push((a, sum / total));
+    }
+    let best = q.iter().cloned().fold(None, |m: Option<(u16, f32)>, x| match m {
+        Some(b) if b.1 >= x.1 => Some(b),
+        _ => Some(x),
+    });
+    let action = best.map_or(parts[0].1.action, |b| b.0);
+    let line = parts
+        .iter()
+        .find(|(_, a)| a.action == action && !a.line.is_empty())
+        .map(|(_, a)| a.line.clone())
+        .unwrap_or_else(|| vec![action]);
+    // 読み筋をそのまま再利用できるのは、どの世界群でも同じ手順でリーサルが確定しているときだけ
+    let all_lethal = parts.iter().all(|(_, a)| a.all_lethal && a.line == line);
+    Analysis {
+        action,
+        q,
+        lethal_worlds: parts.iter().map(|(_, a)| a.lethal_worlds).sum(),
+        worlds: parts.iter().map(|(_, a)| a.worlds).sum(),
+        micros: parts.iter().map(|(_, a)| a.micros).sum(),
+        line,
+        all_lethal,
+        ..Analysis::default()
+    }
+}
+
 /// 探索して手を選ぶ。戻り値は行動番号（0..112）、失敗で -1。局面は進めない。
 #[no_mangle]
 pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -> i32 {
@@ -439,7 +541,7 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
             Some(n) => n,
             None => &t.ev,
         };
-        let out = analyze_with(env, &t.cfg, &t.belief, ev, seed, &visited);
+        let out = analyze_chunked(env, &t.cfg, &t.belief, ev, seed, &visited, t.world_chunk);
         if let Some(n) = &t.net {
             if n.failed.swap(false, std::sync::atomic::Ordering::Relaxed) {
                 return Err("value callback failed".into());

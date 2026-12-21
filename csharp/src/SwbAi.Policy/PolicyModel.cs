@@ -30,18 +30,29 @@ public sealed class PolicyModel : IDisposable
     /// <summary>n 局面ぶんの V4 観測（n×1792 バイト）から、手番側から見た価値（-1〜1）を返す。</summary>
     public unsafe void Values(byte* obs, int n, float* output)
     {
+        // 入力用の配列は使い回す。呼ぶたびに n×1792 個の float を新しく確保すると、大きな配列が回収されるまでメモリが膨らむ
         int size = SwbNative.ObsSize;
-        var x = new DenseTensor<float>([n, size]);
-        var span = x.Buffer.Span;
-        for (int i = 0; i < n * size; i++) span[i] = obs[i];
-        using var r = _session.Run([NamedOnnxValue.CreateFromTensor("obs", x)], ["value"]);
-        int k = 0;
-        foreach (float v in r.First().AsEnumerable<float>())
+        for (int start = 0; start < n; start += ValueBatch)
         {
-            if (k >= n) break;
-            output[k++] = v;
+            int m = Math.Min(ValueBatch, n - start);
+            _valueInput ??= new float[ValueBatch * size];
+            var span = _valueInput.AsSpan(0, m * size);
+            byte* src = obs + (long)start * size;
+            for (int i = 0; i < span.Length; i++) span[i] = src[i];
+            var x = new DenseTensor<float>(_valueInput.AsMemory(0, m * size), [m, size]);
+            using var r = _session.Run([NamedOnnxValue.CreateFromTensor("obs", x)], ["value"]);
+            int k = 0;
+            foreach (float v in r.First().AsEnumerable<float>())
+            {
+                if (k >= m) break;
+                output[start + k++] = v;
+            }
         }
     }
+
+    /// <summary>価値の計算を1回に流す局面数の上限（ONNX Runtime が確保するメモリはこの大きさで頭打ちになる）。</summary>
+    public const int ValueBatch = 4096;
+    private float[]? _valueInput;
 
     public void Dispose() => _session.Dispose();
 }

@@ -33,7 +33,8 @@ IBot MakeTeacher()
     return new ArenaTeacherBot(cards, opts.Int("worlds") ?? 2, opts.Int("beam") ?? 8, (ulong)(opts.Int("seed") ?? 0), log,
         ParseWeights(opts.GetOrNull("weights")),
         opts.GetOrNull("value-model") is { } vm ? new PolicyModel(vm) : null,
-        float.Parse(opts.Get("value-alpha", "1"), System.Globalization.CultureInfo.InvariantCulture));
+        float.Parse(opts.Get("value-alpha", "1"), System.Globalization.CultureInfo.InvariantCulture),
+        opts.Int("world-chunk"));
 }
 
 // --weights hand_power=0.15,hand_card=1.3（none で swb-core の既定値、省略で調整済みの値）
@@ -133,6 +134,27 @@ try
             return 0;
         }
 
+        case "bench-memory":
+        {
+            // 探索 Bot を LiveSpec の列（1行1局面）で繰り返し動かし、メモリの増え方を見る診断用
+            SwbNative.EnsureLoaded();
+            var specs = File.ReadAllLines(opts.Get("specs", "specs.jsonl"));
+            using var teacher = new SwbNative.Teacher(opts.Int("worlds") ?? 16, opts.Int("beam") ?? 64, 1);
+            using var vm = opts.GetOrNull("value-model") is { } vmp ? new PolicyModel(vmp) : null;
+            if (vm is not null) teacher.SetValueModel(vm, float.Parse(opts.Get("value-alpha", "0.5"), System.Globalization.CultureInfo.InvariantCulture));
+            if (opts.Int("world-chunk") is { } wc) teacher.SetParam("world_chunk", wc);
+            int rounds = opts.Int("rounds") ?? 1, k = 0;
+            for (int r = 0; r < rounds; r++)
+                foreach (var spec in specs)
+                {
+                    using var env = new SwbNative.Env(spec);
+                    teacher.Act(env);
+                    if (++k % 100 == 0)
+                        Console.WriteLine($"{k}手 RSS={Environment.WorkingSet / (1 << 20)}MB GCヒープ={GC.GetTotalMemory(false) / (1 << 20)}MB");
+                }
+            return 0;
+        }
+
         case "selfplay":
             return await SelfPlay.RunAsync(opts.Int("games") ?? 10, opts.GetOrNull("room"), opts.Get("agents", "1,2"),
                 MakeBot(opts.Get("bot-a", "rule")), MakeBot(opts.Get("bot-b", "rule")),
@@ -147,6 +169,7 @@ try
                   play   [--games N] [--room KEY] [--bot rule|random|policy|teacher] [--model bc_policy.onnx]
                          [--worlds 2 --beam 8 --weights hand_power=0.15,...]   teacher の強さと評価の重み
                          [--value-model ppo_policy.onnx --value-alpha 1]       teacher の盤面評価をモデルの勝ち負け予測に
+                         [--world-chunk 4]                                      teacher が一度に探索する世界の数（メモリのピークを抑える。0 で分けない）
                                                             SV AiRENA で対局（SVA_API_KEY）
                   selfplay [--games N] [--agents 1,2] [--bot-a rule] [--bot-b rule] [--room KEY] [--log-dir results]
                                                             自分のエージェント2体をルームマッチで連続対戦（SVA_USER_KEY）
