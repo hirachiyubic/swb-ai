@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 mod compact;
 pub use compact::{analyze_compact, CompactStats, Deeper};
+mod aggro;
+pub use aggro::AggroCfg;
 mod lethal;
 pub use lethal::{LethalCfg, LethalStats};
 
@@ -374,6 +376,8 @@ pub struct TeacherHandle {
     /// 探索の前に行うリーサル計算（lethal.rs）。nodes が 0 なら行わない。
     lethal: LethalCfg,
     lethal_stats: LethalStats,
+    /// 顔を詰める方針の加点（aggro.rs）。どちらも 0 なら何もしない。
+    aggro: AggroCfg,
 }
 
 /// 探索 Bot を作る（Python の swb_core.Teacher(worlds, beam, seed) と同じ既定値）。`swb_teacher_free` で解放。
@@ -433,6 +437,7 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             deeper: Deeper::default(),
             lethal: LethalCfg::default(),
             lethal_stats: LethalStats::default(),
+            aggro: AggroCfg::default(),
         })))
     })
 }
@@ -493,6 +498,18 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
                     "lethal_nodes" => t.lethal.nodes = value as usize,
                     "lethal_worlds" => t.lethal.worlds = value as usize,
                     _ => t.lethal.ms = value as u64,
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "face" | "setup" => {
+                if !(0.0..=1.0).contains(&value) {
+                    return Err(format!("{name} is out of range"));
+                }
+                if name == "face" {
+                    t.aggro.face = value;
+                } else {
+                    t.aggro.setup = value;
                 }
                 t.lines.invalidate();
                 return Ok(0);
@@ -680,10 +697,12 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
             }
         }
         let visited = t.memory.visit(env);
-        let ev: &dyn Evaluator = match &t.net {
+        let base: &dyn Evaluator = match &t.net {
             Some(n) => n,
             None => &t.ev,
         };
+        let aggro = aggro::Aggro { inner: base, cfg: t.aggro, root: env.decision_player() };
+        let ev: &dyn Evaluator = if t.aggro.active() { &aggro } else { base };
         let out = if t.compact {
             t.last = CompactStats::default();
             analyze_compact(env, &t.cfg, &t.belief, ev, seed, &visited, &mut t.last, t.deeper)
