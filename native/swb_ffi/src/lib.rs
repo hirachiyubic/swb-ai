@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 mod compact;
 pub use compact::{analyze_compact, CompactStats, Deeper};
+mod lethal;
+pub use lethal::{LethalCfg, LethalStats};
 
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
@@ -369,6 +371,9 @@ pub struct TeacherHandle {
     last: CompactStats,
     /// 相手の応手のさらに先を読む設定（compact のときだけ）。
     deeper: Deeper,
+    /// 探索の前に行うリーサル計算（lethal.rs）。nodes が 0 なら行わない。
+    lethal: LethalCfg,
+    lethal_stats: LethalStats,
 }
 
 /// 探索 Bot を作る（Python の swb_core.Teacher(worlds, beam, seed) と同じ既定値）。`swb_teacher_free` で解放。
@@ -426,6 +431,8 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             compact: true,
             last: CompactStats::default(),
             deeper: Deeper::default(),
+            lethal: LethalCfg::default(),
+            lethal_stats: LethalStats::default(),
         })))
     })
 }
@@ -475,6 +482,18 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
         match name {
             "compact" => {
                 t.compact = value != 0.0;
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "lethal_nodes" | "lethal_worlds" | "lethal_ms" => {
+                if value < 0.0 || (name == "lethal_worlds" && value < 1.0) {
+                    return Err(format!("{name} is out of range"));
+                }
+                match name {
+                    "lethal_nodes" => t.lethal.nodes = value as usize,
+                    "lethal_worlds" => t.lethal.worlds = value as usize,
+                    _ => t.lethal.ms = value as u64,
+                }
                 t.lines.invalidate();
                 return Ok(0);
             }
@@ -649,6 +668,17 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
             }
         }
         let seed = t.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ t.calls.wrapping_add(1);
+        // リーサル計算：全世界で勝てる手順があれば、本体の探索をせずにその手順を打つ
+        if t.lethal.nodes > 0 {
+            if let Some(line) = lethal::solve(env, &t.belief, &t.lethal, seed ^ 0x1E7A1, &mut t.lethal_stats) {
+                t.memory.visit(env);
+                t.calls = t.calls.wrapping_add(1);
+                if t.cfg.reuse_lines {
+                    t.lines.store(env, &line, line[0]);
+                }
+                return Ok(i32::from(line[0]));
+            }
+        }
         let visited = t.memory.visit(env);
         let ev: &dyn Evaluator = match &t.net {
             Some(n) => n,
@@ -695,6 +725,23 @@ pub unsafe extern "C" fn swb_teacher_stats(t: *mut TeacherHandle, out: *mut u64,
             None => (0, 0),
         };
         let vals = [t.last.leaves, t.last.expanded, t.last.capped, t.last.searches, asked, hits];
+        let k = vals.len().min(n.max(0) as usize);
+        std::slice::from_raw_parts_mut(out, k).copy_from_slice(&vals[..k]);
+        Ok(k as i32)
+    })
+}
+
+/// リーサル計算の記録（累計）を out に書く。順に: 計算した回数、見つかった回数、展開した手の数、
+/// かかった時間（マイクロ秒）、直近の計算の時間（マイクロ秒）、時間切れの回数。書いた個数を返す。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_lethal_stats(t: *mut TeacherHandle, out: *mut u64, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        if out.is_null() {
+            return Err("null output buffer".into());
+        }
+        let s = &t.lethal_stats;
+        let vals = [s.checks, s.found, s.nodes, s.micros, s.last_micros, s.timeouts];
         let k = vals.len().min(n.max(0) as usize);
         std::slice::from_raw_parts_mut(out, k).copy_from_slice(&vals[..k]);
         Ok(k as i32)

@@ -42,6 +42,14 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     public string Name { get; }
     public int SearchMoves { get; private set; }
     public int FallbackMoves { get; private set; }
+    /// <summary>リーサル計算（--search lethal_nodes=...）で手順が見つかり、その手を打った回数。</summary>
+    public int LethalMoves { get; private set; }
+    /// <summary>リーサル計算で手順が見つかった手番の数（同じ手番の続きの手は数えない）。</summary>
+    public int LethalTurns { get; private set; }
+    /// <summary>リーサル計算1回の最大時間（秒）。</summary>
+    public double LethalMaxSeconds { get; private set; }
+    private string _lastLethalTurn = "";
+    private ulong _lethalFound;
     public IReadOnlyList<int>? PlannedChoices { get; private set; }
 
     public int Choose(GameView view, IReadOnlyList<Candidate> candidates) => _fallback.Choose(view, candidates);
@@ -88,6 +96,15 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         using var env = new SwbNative.Env(spec);
         using var specDoc = JsonDocument.Parse(spec);
         int a = _teacher.Act(env);
+        var ls = _teacher.LethalStats();
+        if (ls[0] > 0) LethalMaxSeconds = Math.Max(LethalMaxSeconds, ls[4] / 1e6);
+        if (ls[1] > _lethalFound)
+        {
+            _lethalFound = ls[1];
+            LethalMoves++;
+            string turn = $"{state.GameId}:{state.Battle.TotalTurns}";
+            if (turn != _lastLethalTurn) { LethalTurns++; _lastLethalTurn = turn; _log($"  リーサル計算: このターンで倒し切る手順あり（{ls[4] / 1000.0:F0}ms）"); }
+        }
         var acts = env.Actions();
         var chosen = acts.FirstOrDefault(x => x.Action == a) ?? throw new SwbNativeException($"探索の手 {a} が合法手にありません");
         // エクストラPP は AiRENA では自動で使われるので送らない。swb-core 側で使ってから次の手を選び直す
