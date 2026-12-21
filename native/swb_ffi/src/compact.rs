@@ -352,7 +352,7 @@ fn paid_evolution(env: &Env, me: i64, action: u16) -> bool {
             && env.core.p(me).board.get(a - EVOLVE_OFFSET).is_some_and(|b| b.as_unit().is_some()))
 }
 
-fn lethal_support<'a>(worlds: &[Env], me: i64, lines: &'a [Option<Vec<u16>>]) -> Vec<(&'a [u16], usize)> {
+pub(crate) fn lethal_support<'a>(worlds: &[Env], me: i64, lines: &'a [Option<Vec<u16>>]) -> Vec<(&'a [u16], usize)> {
     let mut witnesses = Vec::new();
     let mut checked = HashSet::new();
     for line in lines.iter().filter_map(Option::as_deref) {

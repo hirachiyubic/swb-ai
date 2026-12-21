@@ -125,9 +125,13 @@ try
             if (!key.StartsWith("sva_user_") && !key.StartsWith("sva_key_"))
                 throw new ArgumentException("SVA_API_KEY の形式が違います（sva_key_... か sva_user_... のはずです）");
             var client = new ArenaClient(new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) }, key, agentIndex);
-            var runner = new ArenaRunner(client, MakeBot(), cards,
+            var bot = MakeBot();
+            var runner = new ArenaRunner(client, bot, cards,
                 new ArenaRunnerOptions { RoomKey = opts.GetOrNull("room") },
                 msg => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {msg}"), hints);
+            if (bot is ArenaTeacherBot tb)
+                runner.GameEnded = _ => Console.WriteLine($"{DateTime.Now:HH:mm:ss}   通算: リーサル計算で倒し切った手番 {tb.LethalTurns}（手 {tb.LethalMoves}）、" +
+                    $"リーサル計算1回の最大 {tb.LethalMaxSeconds:F1}秒、探索 {tb.SearchMoves} 手 / RuleBot {tb.FallbackMoves} 手");
             if (cards.Count == 0) Console.Error.WriteLine("警告: data/cards.json が見つかりません。手札コストが 0 として扱われます");
             var results = await runner.RunAsync(opts.Int("games") ?? 1, cts.Token);
             int wins = results.Count(r => r.Outcome == "win");
@@ -179,6 +183,7 @@ try
                          [--worlds 2 --beam 8 --weights hand_power=0.15,...]   teacher の強さと評価の重み
                          [--value-model ppo_policy.onnx --value-alpha 1]       teacher の盤面評価をモデルの勝ち負け予測に
                          [--search compact=0,node_cap=40000]                    teacher の探索の作り（compact=0 で局面を丸ごと持つ元の探索）
+                         [--search lethal_nodes=1000000,lethal_worlds=8]        teacher の探索の前にリーサル計算（このターンで倒し切る手順を探す）
                          [--world-chunk 4]                                      元の探索（compact=0）で一度に探索する世界の数（0 で分けない）
                                                             SV AiRENA で対局（SVA_API_KEY）
                   selfplay [--games N] [--agents 1,2] [--bot-a rule] [--bot-b rule] [--room KEY] [--log-dir results]

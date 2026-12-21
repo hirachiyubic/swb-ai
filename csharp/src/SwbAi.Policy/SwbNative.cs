@@ -84,6 +84,9 @@ public static partial class SwbNative
     [LibraryImport(Lib)]
     private static partial int swb_teacher_act(IntPtr t, IntPtr env);
 
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_lethal_stats(IntPtr t, ulong* outp, int n);
+
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial int swb_teacher_set_param(IntPtr t, string name, float value);
 
@@ -243,6 +246,16 @@ public static partial class SwbNative
                 if (a < 0) throw new SwbNativeException(TakeError());
                 return a;
             }
+        }
+
+        /// <summary>リーサル計算の記録（累計）: 計算した回数、見つかった回数、展開した手の数、合計時間・直近の時間（マイクロ秒）、時間切れの回数。</summary>
+        public unsafe ulong[] LethalStats()
+        {
+            var a = new ulong[6];
+            lock (Gate)
+                fixed (ulong* p = a)
+                    if (swb_teacher_lethal_stats(_h, p, a.Length) < 0) throw new SwbNativeException(TakeError());
+            return a;
         }
 
         public void Dispose()

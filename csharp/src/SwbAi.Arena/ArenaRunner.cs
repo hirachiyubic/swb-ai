@@ -28,6 +28,12 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
 {
     private readonly ArenaRunnerOptions _opt = options ?? new();
     private readonly Action<string> _log = log ?? (_ => { });
+
+    /// <summary>これまでの自分の1手（state を受けてから行動が通るまで）の最大時間。</summary>
+    public TimeSpan MaxMoveTime { get; private set; }
+
+    /// <summary>1局終わるごとに呼ばれる（結果のまとめの表示用）。</summary>
+    public Action<GameResult>? GameEnded { get; set; }
     private readonly HashSet<string> _finished = [];
 
     public Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
@@ -41,7 +47,8 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
             var r = await PlayGameAsync(gameId, opp, ct);
             results.Add(r);
             int w = results.Count(x => x.Outcome == "win");
-            _log($"[{g + 1}/{games}] {r.Outcome} vs {r.Opponent} turns={r.Turns} game={r.GameId}  (通算 {w}勝{results.Count - w}敗)");
+            _log($"[{g + 1}/{games}] {r.Outcome} vs {r.Opponent} turns={r.Turns} game={r.GameId}  (通算 {w}勝{results.Count - w}敗、1手の最大 {MaxMoveTime.TotalSeconds:F0}秒)");
+            GameEnded?.Invoke(r);
         }
         return results;
     }
@@ -96,6 +103,7 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
             var t0 = DateTime.UtcNow;
             var next = await ActOnceAsync(gameId, state, ct);
             var took = DateTime.UtcNow - t0;
+            if (took > MaxMoveTime) MaxMoveTime = took;
             if (took > TimeSpan.FromSeconds(30)) _log($"  1手に {(int)took.TotalSeconds}秒かかりました（seq={state.Seq}）");
             if (next.Seq == state.Seq && next.IsYourTurn && next.Status != "finished")
             {
