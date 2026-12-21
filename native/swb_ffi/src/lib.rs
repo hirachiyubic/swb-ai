@@ -23,6 +23,9 @@ use swb_core::search::teacher::{analyze_with, make_pool, Analysis, LineCache, Te
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod compact;
+pub use compact::{analyze_compact, CompactStats, Deeper};
+
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -226,6 +229,29 @@ struct CallbackEval {
     alpha: f32,
     heur: Heuristic,
     failed: std::sync::atomic::AtomicBool,
+    /// 同じ観測（1792 バイト）の価値は一度だけ問い合わせる。手順の前後だけ違って同じ局面に着く葉が多いため。
+    cache: std::sync::Mutex<ValueCache>,
+}
+
+/// 観測のハッシュ（128 ビット）→ コールバックの価値。
+#[derive(Default)]
+struct ValueCache {
+    map: HashMap<u128, f32>,
+    hits: u64,
+    asked: u64,
+}
+
+/// 価値のキャッシュに持つ件数の上限（超えたら空にする。1 件 30 バイトほど）。
+pub const VALUE_CACHE_MAX: usize = 200_000;
+
+fn obs_key(obs: &[u8]) -> u128 {
+    use std::hash::Hasher;
+    let mut a = std::collections::hash_map::DefaultHasher::new();
+    a.write(obs);
+    let mut b = std::collections::hash_map::DefaultHasher::new();
+    b.write_u64(0x9E37_79B9_7F4A_7C15);
+    b.write(obs);
+    ((a.finish() as u128) << 64) | b.finish() as u128
 }
 
 // 探索は threads=1 で回すので、コールバックは常に呼び出し元のスレッドから呼ばれる
@@ -255,30 +281,69 @@ impl Evaluator for CallbackEval {
         if self.alpha < 1.0 {
             self.heur.eval_positions(items, &mut heur, true);
         }
-        // コールバックには VALUE_BATCH 局面ずつ渡す（一度に渡す量で受け側のメモリのピークが決まるため）
-        let mut buf = vec![0u8; n.min(VALUE_BATCH) * osz];
-        let mut vals = vec![0f32; n.min(VALUE_BATCH)];
-        for (start, part) in items.chunks(VALUE_BATCH).enumerate().map(|(i, c)| (i * VALUE_BATCH, c)) {
-            let m = part.len();
-            let mut flips = Vec::with_capacity(m);
-            for (p, dst) in part.iter().zip(buf.chunks_exact_mut(osz)) {
-                match p.encode_value(dst) {
-                    Ok(f) => flips.push(f),
-                    Err(_) => {
-                        self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                        out.fill(f32::NAN);
-                        return;
-                    }
+        // 観測を作ってキャッシュを引き、初めての観測だけをコールバックに VALUE_BATCH 局面ずつ渡す
+        // （一度に渡す量で受け側のメモリのピークが決まるため）
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.map.len() > VALUE_CACHE_MAX {
+            cache.map.clear();
+        }
+        let cap = n.min(VALUE_BATCH);
+        let mut buf = vec![0u8; cap * osz];
+        let mut vals = vec![0f32; cap];
+        // (out の添字, 視点の反転, キー)。同じ呼び出しの中の重複は先に出たものを待つ
+        let mut asked: Vec<(usize, bool, u128)> = Vec::with_capacity(cap);
+        let mut later: Vec<(usize, bool, u128)> = vec![];
+        let mut row = vec![0u8; osz];
+        let mut pending: std::collections::HashSet<u128> = std::collections::HashSet::new();
+        let fail = |out: &mut [f32]| {
+            self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            out.fill(f32::NAN);
+        };
+        let mix = |v: f32, flip: bool, h: f32| self.alpha * (if flip { -v } else { v }) + (1.0 - self.alpha) * h;
+        for (i, p) in items.iter().enumerate() {
+            let flip = match p.encode_value(&mut row) {
+                Ok(f) => f,
+                Err(_) => return fail(out),
+            };
+            let key = obs_key(&row);
+            cache.asked += 1;
+            if let Some(&v) = cache.map.get(&key) {
+                cache.hits += 1;
+                out[i] = mix(v, flip, heur[i]);
+                continue;
+            }
+            if !pending.insert(key) {
+                cache.hits += 1;
+                later.push((i, flip, key));
+                continue;
+            }
+            let k = asked.len();
+            buf[k * osz..(k + 1) * osz].copy_from_slice(&row);
+            asked.push((i, flip, key));
+            if asked.len() == cap || i + 1 == n {
+                if (self.f)(self.ctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
+                    return fail(out);
                 }
+                for (j, &(slot, flip, key)) in asked.iter().enumerate() {
+                    cache.map.insert(key, vals[j]);
+                    out[slot] = mix(vals[j], flip, heur[slot]);
+                }
+                asked.clear();
             }
-            if (self.f)(self.ctx as *mut std::ffi::c_void, buf.as_ptr(), m as i32, vals.as_mut_ptr()) != 0 {
-                self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                out.fill(f32::NAN);
-                return;
+        }
+        if !asked.is_empty() {
+            if (self.f)(self.ctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
+                return fail(out);
             }
-            for j in 0..m {
-                let v = if flips[j] { -vals[j] } else { vals[j] };
-                out[start + j] = self.alpha * v + (1.0 - self.alpha) * heur[start + j];
+            for (j, &(slot, flip, key)) in asked.iter().enumerate() {
+                cache.map.insert(key, vals[j]);
+                out[slot] = mix(vals[j], flip, heur[slot]);
+            }
+        }
+        for (slot, flip, key) in later {
+            match cache.map.get(&key) {
+                Some(&v) => out[slot] = mix(v, flip, heur[slot]),
+                None => return fail(out),
             }
         }
     }
@@ -298,6 +363,12 @@ pub struct TeacherHandle {
     calls: u64,
     /// 一度に探索する世界の数（0 で分けない）。探索が同時に抱える局面数、つまりメモリのピークを抑える。
     world_chunk: usize,
+    /// 局面を小さく持つ探索（compact.rs）を使う。既定で有効。
+    compact: bool,
+    /// 直近の探索の規模（compact のときだけ）。
+    last: CompactStats,
+    /// 相手の応手のさらに先を読む設定（compact のときだけ）。
+    deeper: Deeper,
 }
 
 /// 探索 Bot を作る（Python の swb_core.Teacher(worlds, beam, seed) と同じ既定値）。`swb_teacher_free` で解放。
@@ -352,6 +423,9 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             seed,
             calls: 0,
             world_chunk: DEFAULT_WORLD_CHUNK,
+            compact: true,
+            last: CompactStats::default(),
+            deeper: Deeper::default(),
         })))
     })
 }
@@ -397,6 +471,44 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
             t.lines.invalidate();
             return Ok(0);
         }
+        // 探索の作りに関わる設定
+        match name {
+            "compact" => {
+                t.compact = value != 0.0;
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "extra_plies" | "deep_top" => {
+                if value < 0.0 || (name == "deep_top" && value < 1.0) {
+                    return Err(format!("{name} is out of range"));
+                }
+                if name == "extra_plies" {
+                    t.deeper.plies = value as usize;
+                } else {
+                    t.deeper.top = value as usize;
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "node_cap" | "reply_node_cap" | "reply_beam" | "max_depth" | "reply_firsts" | "reply_per_first" | "reply_cap" => {
+                if value < 1.0 {
+                    return Err(format!("{name} must be >= 1"));
+                }
+                let v = value as usize;
+                match name {
+                    "node_cap" => t.cfg.plan.node_cap = v,
+                    "reply_node_cap" => t.cfg.reply_plan.node_cap = v,
+                    "reply_beam" => t.cfg.reply_plan.beam = v,
+                    "max_depth" => t.cfg.plan.max_depth = v,
+                    "reply_firsts" => t.cfg.reply_firsts = v,
+                    "reply_per_first" => t.cfg.reply_per_first = v,
+                    _ => t.cfg.reply_cap = v,
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            _ => {}
+        }
         let w = &mut t.ev.w;
         match name {
             "hand_card" => w.hand_card = value,
@@ -433,6 +545,7 @@ pub unsafe extern "C" fn swb_teacher_set_value_fn(t: *mut TeacherHandle, f: Opti
             alpha: alpha.clamp(0.0, 1.0),
             heur: Heuristic { w: t.ev.w.clone() },
             failed: std::sync::atomic::AtomicBool::new(false),
+            cache: Default::default(),
         });
         t.lines.invalidate();
         Ok(0)
@@ -541,7 +654,12 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
             Some(n) => n,
             None => &t.ev,
         };
-        let out = analyze_chunked(env, &t.cfg, &t.belief, ev, seed, &visited, t.world_chunk);
+        let out = if t.compact {
+            t.last = CompactStats::default();
+            analyze_compact(env, &t.cfg, &t.belief, ev, seed, &visited, &mut t.last, t.deeper)
+        } else {
+            analyze_chunked(env, &t.cfg, &t.belief, ev, seed, &visited, t.world_chunk)
+        };
         if let Some(n) = &t.net {
             if n.failed.swap(false, std::sync::atomic::Ordering::Relaxed) {
                 return Err("value callback failed".into());
@@ -557,4 +675,83 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         }
         Ok(i32::from(out.action))
     })
+}
+
+/// 直近の `swb_teacher_act` の探索の規模を out に書く（compact のときだけ意味がある）。
+/// 順に: 葉の数、展開した手の数、node_cap で打ち切られた探索の数、探索の数、価値の問い合わせ数（累計）、うちキャッシュで済んだ数（累計）。
+/// 書いた個数を返す。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_stats(t: *mut TeacherHandle, out: *mut u64, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        if out.is_null() {
+            return Err("null output buffer".into());
+        }
+        let (asked, hits) = match &t.net {
+            Some(net) => {
+                let c = net.cache.lock().unwrap_or_else(|e| e.into_inner());
+                (c.asked, c.hits)
+            }
+            None => (0, 0),
+        };
+        let vals = [t.last.leaves, t.last.expanded, t.last.capped, t.last.searches, asked, hits];
+        let k = vals.len().min(n.max(0) as usize);
+        std::slice::from_raw_parts_mut(out, k).copy_from_slice(&vals[..k]);
+        Ok(k as i32)
+    })
+}
+
+// ---- 対局そのもの（設定どうしの直接対決用。両者の伏せ札を含む本当の局面） ----
+
+/// 40 枚ずつのデッキで対局を始める。first は先攻（0 か 1）。失敗で null。`swb_env_free` で解放。
+/// 探索 Bot は手番側から見える情報だけを使って伏せ札を推定するので、この局面をそのまま `swb_teacher_act` に渡してよい。
+#[no_mangle]
+pub unsafe extern "C" fn swb_game_new(
+    deck_a: *const i64,
+    class_a: i64,
+    deck_b: *const i64,
+    class_b: i64,
+    seed: u64,
+    first: i64,
+) -> *mut Env {
+    guarded(std::ptr::null_mut(), || {
+        if !swb_core::bundle::is_loaded() {
+            return Err("call swb_load_bundle first".into());
+        }
+        if deck_a.is_null() || deck_b.is_null() {
+            return Err("null deck".into());
+        }
+        let n = swb_core::env::CONSTRUCTED_DECK_SIZE;
+        let spec = swb_core::search::arena::GameSpec {
+            deck_a: std::slice::from_raw_parts(deck_a, n).to_vec(),
+            class_a,
+            deck_b: std::slice::from_raw_parts(deck_b, n).to_vec(),
+            class_b,
+            seed,
+            first,
+        };
+        Ok(Box::into_raw(Box::new(swb_core::search::arena::new_env(&spec)?)))
+    })
+}
+
+/// 局面の状態。0: p0 の番、1: p1 の番、2: p0 の勝ち、3: p1 の勝ち、4: 引き分けか打ち切り。失敗で -1。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_status(env: *mut Env) -> i32 {
+    guarded(-1, || {
+        let env = env.as_mut().ok_or("null env")?;
+        if env.core.terminated() || env.truncated {
+            return Ok(match env.core.state.winner() {
+                Some(0) => 2,
+                Some(1) => 3,
+                _ => 4,
+            });
+        }
+        Ok(env.decision_player() as i32)
+    })
+}
+
+/// 局面のターン数。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_turn(env: *mut Env) -> i64 {
+    guarded(-1, || Ok(env.as_ref().ok_or("null env")?.core.turn()))
 }

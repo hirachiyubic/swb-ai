@@ -34,7 +34,8 @@ IBot MakeTeacher()
         ParseWeights(opts.GetOrNull("weights")),
         opts.GetOrNull("value-model") is { } vm ? new PolicyModel(vm) : null,
         float.Parse(opts.Get("value-alpha", "1"), System.Globalization.CultureInfo.InvariantCulture),
-        opts.Int("world-chunk"));
+        opts.Int("world-chunk"),
+        ParseWeights(opts.GetOrNull("search")));
 }
 
 // --weights hand_power=0.15,hand_card=1.3（none で swb-core の既定値、省略で調整済みの値）
@@ -143,6 +144,7 @@ try
             using var vm = opts.GetOrNull("value-model") is { } vmp ? new PolicyModel(vmp) : null;
             if (vm is not null) teacher.SetValueModel(vm, float.Parse(opts.Get("value-alpha", "0.5"), System.Globalization.CultureInfo.InvariantCulture));
             if (opts.Int("world-chunk") is { } wc) teacher.SetParam("world_chunk", wc);
+            foreach (var (name, v) in ParseWeights(opts.GetOrNull("search")) ?? new Dictionary<string, float>()) teacher.SetParam(name, v);
             int rounds = opts.Int("rounds") ?? 1, k = 0;
             for (int r = 0; r < rounds; r++)
                 foreach (var spec in specs)
@@ -169,7 +171,8 @@ try
                   play   [--games N] [--room KEY] [--bot rule|random|policy|teacher] [--model bc_policy.onnx]
                          [--worlds 2 --beam 8 --weights hand_power=0.15,...]   teacher の強さと評価の重み
                          [--value-model ppo_policy.onnx --value-alpha 1]       teacher の盤面評価をモデルの勝ち負け予測に
-                         [--world-chunk 4]                                      teacher が一度に探索する世界の数（メモリのピークを抑える。0 で分けない）
+                         [--search compact=0,node_cap=40000]                    teacher の探索の作り（compact=0 で局面を丸ごと持つ元の探索）
+                         [--world-chunk 4]                                      元の探索（compact=0）で一度に探索する世界の数（0 で分けない）
                                                             SV AiRENA で対局（SVA_API_KEY）
                   selfplay [--games N] [--agents 1,2] [--bot-a rule] [--bot-b rule] [--room KEY] [--log-dir results]
                                                             自分のエージェント2体をルームマッチで連続対戦（SVA_USER_KEY）
