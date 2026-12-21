@@ -56,3 +56,13 @@ Colab では **`stage6_colab.ipynb` を A100（L4 だと Transformer が遅い�
 - 最後に、寄せたクラスの上位デッキ（と自分のデッキ）だけを相手に「新しいモデル対始めたモデル」を探索 2/8 で直接対戦させ、`focus_new_vs_start` として通知と results に残す
 
 本体のノートブックでも `FOCUS_CLASSES` を書けば同じことができる（既定は空で、寄せない）。
+
+## ビショップ使いの Kaggle 版（`stage6_bishop_kaggle.ipynb`、2026-12-21）
+
+自分の席を上位ビショップ「きんちゃく」（レート 2001・ランキング 12 位の「地害の兎」型。ランクマの `setup --deck bishop` と同じ 40 枚）にして、
+いちばん新しい全結合 `ppo_fcplus_u77352.onnx`（ナイトメアで学習したもの）から追加で学習する。ナイトメアのモデルにビショップを持たせると「探索＋モデル」で 55% ほどで、評価が効いていなかったため。
+
+- `python -B stage6/make_kaggle_notebook.py --preset bishop` で作る（既定の `stage6_kaggle.ipynb` はナイトメアのまま）。中身は Kaggle 版と同じで、変えたのは `RUN = 'fc_bishop_v1'`・`MY_DECK = 'きんちゃく'`・始める ONNX の探し方（`ppo_*u*.onnx` の中で名前の数字がいちばん大きいもの）・GPU と Internet を既定で On。
+- 入力は `kaggle_bishop_input/`（swb-core の wheel・`bundle.json`・`ppo_fcplus_u77352.onnx`・onnx の wheel）。プロジェクトファイルには同じ中身の zip もある。
+- 両方の版で、入力に別の学習の `policy_latest.pt` があっても、始める ONNX より進んでいなければ使わないようにした（以前は ONNX より優先していた）。
+- 手元（4 コア・CPU のみ・同時対戦 256）で、u77352 の ONNX から 5 分学習 → 保存 → 評価（単体・探索＋価値）→ まとめ、その出力を入力にして続きから再開（価値ネットのウォームアップを繰り返さない）まで通した。Kaggle 上の速さは未確認。
