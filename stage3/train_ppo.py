@@ -47,6 +47,12 @@ for p in (HERE, HERE.parent / "stage2"):
         break
 from train_bc import BCNet, export_onnx  # noqa: E402
 
+for p in (HERE, HERE.parent / "stage6"):  # 段階6の部品（Colab では同じフォルダに置く）
+    if (p / "plus.py").exists():
+        sys.path.insert(0, str(p))
+        break
+from plus import Pfsp, Plus, add_args, apply_class_boost, plus_enabled, upgo_advantage  # noqa: E402
+
 OBS = sc.OBS_V4_SIZE
 ORC = sc.ORACLE_V4_SIZE
 A = sc.ACTION_SIZE
@@ -283,11 +289,16 @@ def main() -> None:
     ap.add_argument("--max-minutes", type=float, default=0, help="この時間で保存して止める（0 = 無制限）")
     ap.add_argument("--max-updates", type=int, default=0, help="通算の更新回数の上限（0 = 無制限）")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--device", default="", help="cuda / cpu（既定は GPU があれば cuda）")
+    ap.add_argument("--torch-threads", type=int, default=0, help="PyTorch の CPU スレッド数（0 = 既定）。別の学習と同時に回すときに絞る")
+    add_args(ap)
     args = ap.parse_args()
 
     t_start = time.time()
     sc.load_bundle(str((args.core / "data" / "bundle.json").resolve()))
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    if args.torch_threads:
+        torch.set_num_threads(args.torch_threads)
     torch.backends.cuda.matmul.allow_tf32 = True  # L4（Ada）の TF32 で行列積を速く（精度は学習に十分）
     torch.backends.cudnn.allow_tf32 = True
     args.ckpt.mkdir(parents=True, exist_ok=True)
@@ -295,6 +306,8 @@ def main() -> None:
     rng = random.Random(args.seed)
     torch.manual_seed(args.seed)
     decks = Decks(args.decks, args.my_deck, args.deck_weighting, args.deck_temp, rng)
+    if args.class_boost:
+        print(f"相手デッキのクラスの割合（--class-boost {args.class_boost}）: {apply_class_boost(decks, args.class_boost)}", flush=True)
 
     # ---- 開始点（再開 or BC）
     last = args.ckpt / "last.pt"
@@ -330,6 +343,16 @@ def main() -> None:
         opt.load_state_dict(state["opt"])
         update, games_total, samples_total, opt_steps, best = state["update"], state["games"], state["samples"], state["opt_steps"], state["best"]
         rng.setstate(state["rng"])
+    # 段階6の部品（隠れた情報を見る価値ネット・脅威の予測）。最適化は方策と別（古い last.pt からも続けられるように）
+    plus = Plus(net, args).to(device) if plus_enabled(args) else None
+    opt_plus = torch.optim.AdamW(plus.parameters(), lr=args.lr, weight_decay=1e-4) if plus is not None else None
+    if plus is not None and state and state.get("plus"):
+        plus.load_state_dict(state["plus"], strict=False)
+        opt_plus.load_state_dict(state["opt_plus"])
+        plus.warm_done = state.get("plus_warm", 10 ** 9)
+    if plus is not None and plus.warming():
+        print(f"隠れた情報を見る価値ネットを新しく作りました。はじめの {args.critic_warmup} 更新は方策を動かさず価値だけ学びます", flush=True)
+    pfsp = Pfsp(args.pfsp, rng, state.get("pfsp") if state else None)
     anchor = load_net(args.ckpt / "anchor.pt", device).eval()
     n_params = sum(p.numel() for p in net.parameters())
     print(f"device={device}｜方策 {hidden}/{hidden2}（{n_params / 1e6:.1f}M パラメータ）｜自分のデッキ {decks.me[3]} {decks.me[2]}｜"
@@ -339,8 +362,7 @@ def main() -> None:
         return sorted((args.ckpt / "pool").glob("u*.pt"))
 
     def pick_past():
-        files = pool_files()
-        f = rng.choice(files)
+        f = pfsp.pick(pool_files())
         return load_net(f, device).eval(), f.stem
 
     past_net, past_name = pick_past()
@@ -355,13 +377,16 @@ def main() -> None:
     b_mask = torch.zeros(T, N, A, dtype=torch.bool, device=device)
     b_act = torch.zeros(T, N, dtype=torch.long, device=device)
     b_logp = torch.zeros(T, N, device=device)
-    b_val = torch.zeros(T, N, device=device)
+    b_val = torch.zeros(T, N, device=device)  # GAE に使う価値（隠れた情報を見る価値ネットがあればその値）
+    b_pval = torch.zeros(T, N, device=device)  # 公開の価値ヘッド（ONNX に出るほう）
+    b_orc = torch.zeros(T, N, sc.ORACLE_V4_SIZE, dtype=torch.uint8, device=device) if plus is not None else None
     b_dp = torch.zeros(T, N, dtype=torch.long, device=device)
     b_learn = torch.zeros(T, N, dtype=torch.bool, device=device)
     b_rew = torch.zeros(T, N, device=device)
     b_done = torch.zeros(T, N, device=device)
     stepper = ThreadPoolExecutor(1)
     counts = {"games": 0}
+    vs_past = {"w": 0.0, "n": 0}  # 過去の自分との局の結果（PFSP 用）
 
     hist_f = open(args.ckpt / "history.jsonl", "a")
     deadline = t_start + args.max_minutes * 60 if args.max_minutes > 0 else None
@@ -372,14 +397,18 @@ def main() -> None:
     def save_all(final: bool = False) -> None:
         atomic_save({"model": net.state_dict(), "opt": opt.state_dict(), "update": update, "games": games_total, "samples": samples_total,
                      "opt_steps": opt_steps, "best": best, "rng": rng.getstate(), "hidden": hidden, "hidden2": hidden2,
+                     "plus": plus.state_dict() if plus is not None else None, "opt_plus": opt_plus.state_dict() if plus is not None else None,
+                     "plus_warm": plus.warm_done if plus is not None else 0, "pfsp": pfsp.stats,
                      "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}}, last)
         atomic_save(policy_ckpt(net, hidden, hidden2, {"update": update, "games": games_total}), args.ckpt / "policy_latest.pt")
         hist_f.flush()
         if final:
             for src, name in (("policy_latest.pt", "ppo_policy.onnx"), ("policy_best.pt", "ppo_policy_best.onnx")):
                 if (args.ckpt / src).exists():
-                    m = load_net(args.ckpt / src, "cpu")
-                    export_onnx(m, args.ckpt / name)
+                    try:
+                        export_onnx(load_net(args.ckpt / src, "cpu"), args.ckpt / name)
+                    except Exception as e:  # onnx が入っていない環境でも学習の結果（.pt）は残す
+                        print(f"※ {name} を書き出せませんでした（{type(e).__name__}: {e}）。{src} は保存済みです", flush=True)
             (args.ckpt / "ppo_policy.json").write_text(json.dumps({
                 "obs": "swb-core obs_v4 uint8[1792] as float32 0-255", "actions": A, "hidden": [hidden, hidden2],
                 "update": update, "games": games_total, "my_deck": decks.me[2], "best_eval": best}, ensure_ascii=False, indent=1))
@@ -406,6 +435,11 @@ def main() -> None:
                 dp = torch.from_numpy(arena.dp[lo:hi].astype(np.int64)).to(device)
                 seat = torch.from_numpy(arena.my_seat[lo:hi]).to(device)
                 logits, v = net(o.float())
+                pv = v
+                orc = None
+                if plus is not None:
+                    orc = torch.from_numpy(arena.orc.reshape(arena.n, ORC)[lo:hi]).to(device, non_blocking=True)
+                    v = plus.gae_value(v, o, orc)
                 lg = masked(logits, m)
                 a = sample(lg, gen)
                 # 過去の自分の手番は過去のネットで打つ（その手は学習しない）
@@ -417,12 +451,15 @@ def main() -> None:
                 if args.learn == "mine":
                     learn &= dp == seat
                 logp = torch.log_softmax(lg, 1).gather(1, a[:, None]).squeeze(1)
-                return {"o": o, "m": m, "a": a, "v": v, "dp": dp, "learn": learn, "logp": logp,
+                return {"o": o, "m": m, "a": a, "v": v, "pv": pv, "orc": orc, "dp": dp, "learn": learn, "logp": logp,
                         "a_np": a.cpu().numpy(), "acting": arena.dp[lo:hi].astype(np.int64)}
 
             def record(t: int, lo: int, hi: int, r: dict) -> None:
                 b_obs[t, lo:hi], b_mask[t, lo:hi], b_act[t, lo:hi] = r["o"], r["m"], r["a"]
                 b_val[t, lo:hi], b_dp[t, lo:hi], b_learn[t, lo:hi], b_logp[t, lo:hi] = r["v"], r["dp"], r["learn"], r["logp"]
+                b_pval[t, lo:hi] = r["pv"]
+                if b_orc is not None:
+                    b_orc[t, lo:hi] = r["orc"]
 
             def after_step(t: int, lo: int, hi: int, acting: np.ndarray) -> None:
                 b_rew[t, lo:hi] = torch.from_numpy(arena.rew[lo:hi]).to(device)
@@ -436,6 +473,9 @@ def main() -> None:
                         else:
                             winner = acting[i - lo] if r > 0 else 1 - acting[i - lo]
                             ep_stats["seat0_wins" if winner == 0 else "seat1_wins"] += 1
+                        if arena.past[i]:  # 過去の自分との局: 学習中の自分（my_seat）が勝ったか
+                            vs_past["n"] += 1
+                            vs_past["w"] += 0.5 if r == 0 else float(winner == arena.my_seat[i])
                     turns = arena.env.terminal_turns()
                     ep_stats["turns"] += [turns[i] for i in di if turns[i] is not None]
                     counts["games"] += len(di)
@@ -456,7 +496,10 @@ def main() -> None:
                     if len(halves) == 1 and more:
                         pending[nk] = infer(*halves[nk])
             obs_np, _ = arena.views()
-            v_next = net(torch.from_numpy(obs_np).to(device).float())[1]
+            o_next = torch.from_numpy(obs_np).to(device)
+            v_next = net(o_next.float())[1]
+            if plus is not None:
+                v_next = plus.gae_value(v_next, o_next, torch.from_numpy(arena.orc.reshape(arena.n, ORC)).to(device))
             dp_next = torch.from_numpy(arena.dp.astype(np.int64)).to(device)
             games_total += counts["games"]
             games_log += counts["games"]
@@ -473,7 +516,9 @@ def main() -> None:
                 last_adv = delta + args.gamma * args.lam * sign * nonterm * last_adv
                 adv[t] = last_adv
             ret = adv + b_val
+            upgo = upgo_advantage(b_rew, b_done, b_val, b_dp, v_next, dp_next, args.gamma) if args.upgo > 0 else None
         t_roll = time.time() - t0
+        warming = plus is not None and plus.warming()
 
         # ---------------- PPO 更新
         net.train()
@@ -481,8 +526,10 @@ def main() -> None:
         n_s = len(sel)
         f_obs, f_mask, f_act = b_obs.reshape(-1, OBS), b_mask.reshape(-1, A), b_act.reshape(-1)
         f_logp, f_adv, f_ret, f_val = b_logp.reshape(-1), adv.reshape(-1), ret.reshape(-1), b_val.reshape(-1)
+        f_orc = b_orc.reshape(-1, b_orc.shape[-1]) if b_orc is not None else None
+        f_upgo = upgo.reshape(-1) if upgo is not None else None
         ent_coef = args.ent_end + (args.ent_start - args.ent_end) * max(0.0, 1.0 - update / max(1, args.ent_anneal))
-        stats = {"pg": 0.0, "vf": 0.0, "ent": 0.0, "kl": 0.0, "clipfrac": 0.0}
+        stats = {"pg": 0.0, "vf": 0.0, "ent": 0.0, "kl": 0.0, "clipfrac": 0.0, "vf_oracle": 0.0, "threat": 0.0, "upgo": 0.0}
         n_mb = 0
         for _ in range(args.epochs):
             perm = sel[torch.randperm(n_s, device=device)]
@@ -497,33 +544,71 @@ def main() -> None:
                 a_mb = f_adv[idx]
                 a_mb = (a_mb - a_mb.mean()) / (a_mb.std() + 1e-8)
                 pg = -torch.min(ratio * a_mb, ratio.clamp(1 - args.clip, 1 + args.clip) * a_mb).mean()
-                vf = F.mse_loss(v, f_ret[idx])
+                if f_upgo is not None:
+                    u_mb = f_upgo[idx]
+                    u_mb = (u_mb - u_mb.mean()) / (u_mb.std() + 1e-8)
+                    pu = -torch.min(ratio * u_mb, ratio.clamp(1 - args.clip, 1 + args.clip) * u_mb).mean()
+                    pg = pg + args.upgo * pu
+                    stats["upgo"] += pu.item()
+                if plus is not None:
+                    vf, extra, pst = plus.losses(v, f_obs[idx], f_orc[idx], f_ret[idx])
+                    for k, x in pst.items():
+                        stats[k] += x
+                else:
+                    vf, extra = F.mse_loss(v, f_ret[idx]), 0.0
                 p_all = lp_all.exp()
                 ent = -(p_all * lp_all.clamp(min=-30)).sum(1).mean()
-                loss = pg + args.vf_coef * vf - ent_coef * ent
+                loss = args.vf_coef * vf + extra
+                if not warming:  # 価値ネットのウォームアップ中は方策を動かさない
+                    loss = loss + pg - ent_coef * ent
                 for g in opt.param_groups:
                     g["lr"] = args.lr * min(1.0, (opt_steps + 1) / max(1, args.warmup))
                 opt.zero_grad(set_to_none=True)
+                if opt_plus is not None:
+                    opt_plus.zero_grad(set_to_none=True)
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(net.parameters(), args.max_grad_norm)
-                opt.step()
-                opt_steps += 1
+                if not warming:  # ウォームアップ中は方策ネット（公開の価値ヘッドも）を動かさず、足した部品だけ学ぶ
+                    torch.nn.utils.clip_grad_norm_(net.parameters(), args.max_grad_norm)
+                    opt.step()
+                if opt_plus is not None:
+                    torch.nn.utils.clip_grad_norm_(plus.parameters(), args.max_grad_norm)
+                    opt_plus.step()
+                opt_steps += 0 if warming else 1
                 with torch.no_grad():
                     stats["pg"] += pg.item(); stats["vf"] += vf.item(); stats["ent"] += ent.item()
                     stats["kl"] += ((ratio - 1) - torch.log(ratio)).mean().item()
                     stats["clipfrac"] += ((ratio - 1).abs() > args.clip).float().mean().item()
                 n_mb += 1
-        update += 1
+        if warming:
+            plus.warm_done += 1
+        else:
+            update += 1
         samples_total += n_s
         samples_log += n_s
         with torch.no_grad():
             y, p = f_ret[sel], f_val[sel]
             ev = (1 - (y - p).var() / (y.var() + 1e-8)).item()
-        row = {"update": update, "games": games_total, "samples": samples_total, "learn_samples": n_s,
-               **{k: v / max(1, n_mb) for k, v in stats.items()}, "explained_var": ev, "ent_coef": ent_coef,
+            pp = b_pval.reshape(-1)[sel]
+            ev_pub = (1 - (y - pp).var() / (y.var() + 1e-8)).item()  # 公開の価値ヘッド（ランクマの探索が使うほう）
+        if vs_past["n"]:
+            pfsp.record(past_name, vs_past["w"], vs_past["n"])
+            vs_past["w"], vs_past["n"] = 0.0, 0
+        row = {"update": update, "games": games_total, "samples": samples_total, "learn_samples": n_s, "warmup": warming,
+               **{k: v / max(1, n_mb) for k, v in stats.items()}, "explained_var": ev, "explained_var_public": ev_pub, "ent_coef": ent_coef,
                "lr": opt.param_groups[0]["lr"], "rollout_s": round(t_roll, 2), "update_s": round(time.time() - t0 - t_roll, 2),
                "past": past_name, "time": time.time()}
         hist_f.write(json.dumps(row) + "\n")
+        hist_f.flush()  # 進み具合をノートブック側から読めるように毎回書き出す
+
+        extra_log = ""
+        if plus is not None:
+            extra_log += f"（公開 {ev_pub:.2f}" + (f"・脅威の誤差 {row['threat']:.4f}" if args.threat_aux > 0 else "") + "）"
+        if args.pfsp > 0 and pfsp.stats:
+            extra_log += "｜PFSP 苦手: " + pfsp.describe()
+        if warming:  # ウォームアップ中は更新回数を進めない（保存・評価もしない）
+            print(f"[{jst()}] 価値ネットのウォームアップ {plus.warm_done}/{args.critic_warmup}｜価値の説明率 {ev:.2f}{extra_log}"
+                  f"｜隠れた情報の価値の誤差 {row['vf_oracle']:.4f}", flush=True)
+            continue
 
         # ---------------- 表示
         if update % args.log_every == 0:
@@ -534,7 +619,8 @@ def main() -> None:
             left = f"｜止めるまで {hm(deadline - time.time())}" if deadline else ""
             print(f"[{jst()}] 更新 {update:,}｜通算 {games_total / 1e6:.2f}M 局・{samples_total / 1e6:.1f}M 判断｜"
                   f"{games_log / dt:,.0f} 局/秒｜席0の勝率 {s0:.1%}・平均 {mt:.1f} ターン｜"
-                  f"エントロピー {row['ent']:.3f}・KL {row['kl']:.4f}・clip {row['clipfrac']:.2f}・価値の説明率 {ev:.2f}{left}", flush=True)
+                  f"エントロピー {row['ent']:.3f}・KL {row['kl']:.4f}・clip {row['clipfrac']:.2f}・価値の説明率 {ev:.2f}"
+                  f"{extra_log}{left}", flush=True)
             t_log, games_log, samples_log = time.time(), 0, 0
             ep_stats = {"seat0_wins": 0, "seat1_wins": 0, "draws": 0, "turns": []}
 
