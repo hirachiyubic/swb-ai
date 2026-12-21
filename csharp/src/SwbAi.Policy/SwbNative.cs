@@ -93,6 +93,9 @@ public static partial class SwbNative
     [LibraryImport(Lib)]
     private static unsafe partial int swb_teacher_set_value_fn(IntPtr t, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, float*, int> f, IntPtr ctx, float alpha);
 
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_set_opp_value_fn(IntPtr t, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, float*, int> f, IntPtr ctx);
+
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
     private static unsafe int ValueCallback(IntPtr ctx, byte* obs, int n, float* output)
     {
@@ -237,6 +240,20 @@ public static partial class SwbNative
             }
         }
 
+        private GCHandle _oppModel;
+
+        /// <summary>相手視点の局面（相手が次に手を選ぶ葉）だけを別のモデルで採点する。SetValueModel の後に呼ぶ。</summary>
+        public unsafe void SetOpponentValueModel(PolicyModel model)
+        {
+            lock (Gate)
+            {
+                if (_oppModel.IsAllocated) _oppModel.Free();
+                _oppModel = GCHandle.Alloc(model);
+                if (swb_teacher_set_opp_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_oppModel)) != 0)
+                    throw new SwbNativeException(TakeError());
+            }
+        }
+
         /// <summary>局面 env で選ぶ行動番号（局面は進めない）。</summary>
         public int Act(Env env)
         {
@@ -263,6 +280,7 @@ public static partial class SwbNative
             if (_h != IntPtr.Zero) swb_teacher_free(_h);
             _h = IntPtr.Zero;
             if (_model.IsAllocated) _model.Free();
+            if (_oppModel.IsAllocated) _oppModel.Free();
         }
     }
 

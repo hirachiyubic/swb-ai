@@ -166,6 +166,14 @@ AiRENA の制限時間は 1 行動 5 分です。
 | hand_card=0.3（42 局で打ち切り） | 19勝23敗 | 45.2% |
 | alpha=0.3（31 局で打ち切り） | 15勝16敗 | 48.4% |
 
+### 相手視点の局面だけ別のモデルで採点する（--opp-value-model）
+
+探索の葉には「相手が次に手を選ぶ局面」（自分の手番を終えた直後）と「自分が次に手を選ぶ局面」（相手の応手の後）があり、
+価値モデルには次に手を選ぶ側の視点の観測を渡しています。`--value-model` に自分のデッキに特化したモデル、
+`--opp-value-model` に全クラスを学習したモデルを渡すと、前者は自分視点、後者は相手視点の局面だけを採点します。
+
+    swbai play --bot teacher --worlds 16 --beam 64 --value-model focus.onnx --opp-value-model allclass.onnx --value-alpha 0.5 --search lethal_nodes=1000000,lethal_worlds=8
+
 価値モデルへは同じ観測を二度問い合わせません（観測のハッシュで覚える。効くのは 4% ほど）。
 `swbai bench-memory --specs specs.jsonl --value-model M` で、LiveSpec の列に対するメモリの増え方を確かめられます。
 

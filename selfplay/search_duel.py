@@ -125,11 +125,15 @@ def parse_cfg(s: str):
     return int(w), int(b), params
 
 
+_OPP_MODEL = None
+
+
 class Bot:
     def __init__(self, lib, cfg: str, seed: int, model: Model | None, alpha: float, opp_class: int, opp_deck: list[int]):
         self.lib = lib
         w, b, params = parse_cfg(cfg)
         alpha = params.pop("alpha", alpha)
+        use_opp = params.pop("oppmodel", 0)
         self.t = lib.swb_teacher_new(w, b, seed)
         if not self.t:
             raise RuntimeError(last_error(lib))
@@ -141,6 +145,14 @@ class Bot:
         if model is not None:
             if lib.swb_teacher_set_value_fn(self.t, C.cast(model.fn, C.c_void_p), None, alpha) != 0:
                 raise RuntimeError(last_error(lib))
+            if use_opp:
+                # 設定に oppmodel=1 があれば、相手視点の局面だけ SWB_OPP_MODEL の ONNX で採点する
+                global _OPP_MODEL
+                if _OPP_MODEL is None:
+                    _OPP_MODEL = Model(os.environ["SWB_OPP_MODEL"], 1)
+                lib.swb_teacher_set_opp_value_fn.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
+                if lib.swb_teacher_set_opp_value_fn(self.t, C.cast(_OPP_MODEL.fn, C.c_void_p), None) != 0:
+                    raise RuntimeError(last_error(lib))
         self.times: list[float] = []
         self.stats: list[list[int]] = []
 

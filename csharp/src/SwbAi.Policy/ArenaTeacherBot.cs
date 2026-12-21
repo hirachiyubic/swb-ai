@@ -24,7 +24,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
 
     public ArenaTeacherBot(CardDb cards, int worlds = 2, int beam = 8, ulong seed = 0, Action<string>? log = null,
         IReadOnlyDictionary<string, float>? weights = null, PolicyModel? valueModel = null, float valueAlpha = 1f, int? worldChunk = null,
-        IReadOnlyDictionary<string, float>? search = null)
+        IReadOnlyDictionary<string, float>? search = null, PolicyModel? oppValueModel = null)
     {
         _cards = cards;
         _teacher = new SwbNative.Teacher(worlds, beam, seed);
@@ -34,6 +34,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         // 探索の作りの設定（compact、node_cap、reply_beam など。swb_teacher_set_param の名前）
         foreach (var (k, v) in search ?? new Dictionary<string, float>()) _teacher.SetParam(k, v);
         if (valueModel is not null) _teacher.SetValueModel(valueModel, valueAlpha);
+        if (valueModel is not null && oppValueModel is not null) _teacher.SetOpponentValueModel(oppValueModel);
         _fallback = new RuleBot(cards);
         _log = log ?? (_ => { });
         Name = $"teacher:{worlds}:{beam}" + (valueModel is null ? "" : $":value{valueAlpha}");

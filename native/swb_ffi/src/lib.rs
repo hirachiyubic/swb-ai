@@ -231,6 +231,10 @@ struct CallbackEval {
     f: ValueFn,
     ctx: usize,
     alpha: f32,
+    /// 相手視点の観測を採点するモデル（swb_teacher_set_opp_value_fn）。None なら f を使う。
+    opp: Option<(ValueFn, usize)>,
+    /// 探索を始めた側（swb_teacher_act が手番ごとに書く）。
+    root: std::sync::atomic::AtomicI64,
     heur: Heuristic,
     failed: std::sync::atomic::AtomicBool,
     /// 同じ観測（1792 バイト）の価値は一度だけ問い合わせる。手順の前後だけ違って同じ局面に着く葉が多いため。
@@ -276,6 +280,36 @@ impl Evaluator for CallbackEval {
         if !leaves {
             return self.heur.eval_positions(items, out, false);
         }
+        let Some((f2, ctx2)) = self.opp else {
+            return self.run(self.f, self.ctx, items, out);
+        };
+        // 観測の視点（次に手を選ぶ側）が探索を始めた側なら自分用のモデル、相手側なら相手用のモデルに問い合わせる
+        let root = self.root.load(std::sync::atomic::Ordering::Relaxed);
+        let (mut mine, mut theirs): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+        for (i, p) in items.iter().enumerate() {
+            let view = if p.engine.terminated() { p.perspective } else { p.engine.decision_player() };
+            if view == root { mine.push(i) } else { theirs.push(i) }
+        }
+        for (idx, f, ctx) in [(mine, self.f, self.ctx), (theirs, f2, ctx2)] {
+            if idx.is_empty() {
+                continue;
+            }
+            let sub: Vec<EvalPosition<'_>> = idx.iter().map(|&i| items[i]).collect();
+            let mut vals = vec![0f32; sub.len()];
+            self.run(f, ctx, &sub, &mut vals);
+            for (k, &i) in idx.iter().enumerate() {
+                out[i] = vals[k];
+            }
+        }
+    }
+    fn win_value(&self) -> f32 {
+        1.0
+    }
+}
+
+impl CallbackEval {
+    /// 葉の局面を 1 つのモデル（コールバック f）で採点し、手書き評価と混ぜる。
+    fn run(&self, f: ValueFn, fctx: usize, items: &[EvalPosition<'_>], out: &mut [f32]) {
         let n = items.len();
         if n == 0 {
             return;
@@ -325,7 +359,7 @@ impl Evaluator for CallbackEval {
             buf[k * osz..(k + 1) * osz].copy_from_slice(&row);
             asked.push((i, flip, key));
             if asked.len() == cap || i + 1 == n {
-                if (self.f)(self.ctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
+                if (f)(fctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
                     return fail(out);
                 }
                 for (j, &(slot, flip, key)) in asked.iter().enumerate() {
@@ -336,7 +370,7 @@ impl Evaluator for CallbackEval {
             }
         }
         if !asked.is_empty() {
-            if (self.f)(self.ctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
+            if (f)(fctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
                 return fail(out);
             }
             for (j, &(slot, flip, key)) in asked.iter().enumerate() {
@@ -350,9 +384,6 @@ impl Evaluator for CallbackEval {
                 None => return fail(out),
             }
         }
-    }
-    fn win_value(&self) -> f32 {
-        1.0
     }
 }
 
@@ -579,10 +610,26 @@ pub unsafe extern "C" fn swb_teacher_set_value_fn(t: *mut TeacherHandle, f: Opti
             f,
             ctx: ctx as usize,
             alpha: alpha.clamp(0.0, 1.0),
+            opp: None,
+            root: std::sync::atomic::AtomicI64::new(0),
             heur: Heuristic { w: t.ev.w.clone() },
             failed: std::sync::atomic::AtomicBool::new(false),
             cache: Default::default(),
         });
+        t.lines.invalidate();
+        Ok(0)
+    })
+}
+
+/// 相手視点の観測（相手が次に手を選ぶ局面）だけを別のコールバックで採点する。`swb_teacher_set_value_fn` の後に呼ぶ。
+/// 自分のデッキに特化したモデルと、相手のクラスも学習したモデルを使い分けるためのもの。f を NULL にすると元に戻す。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_opp_value_fn(t: *mut TeacherHandle, f: Option<ValueFn>, ctx: *mut std::ffi::c_void) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let net = t.net.as_mut().ok_or("set the value function first")?;
+        net.opp = f.map(|f| (f, ctx as usize));
+        net.cache = Default::default();
         t.lines.invalidate();
         Ok(0)
     })
@@ -697,6 +744,9 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
             }
         }
         let visited = t.memory.visit(env);
+        if let Some(n) = &t.net {
+            n.root.store(env.decision_player(), std::sync::atomic::Ordering::Relaxed);
+        }
         let base: &dyn Evaluator = match &t.net {
             Some(n) => n,
             None => &t.ev,
