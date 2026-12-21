@@ -39,7 +39,7 @@ PRESETS = {
     "nightmare": dict(run="fc_plus_v1", my_deck="Nightmare-Champ", deck_label="ナイトメア", init_glob="ppo_u*.onnx", init_name="ppo_u48007.onnx",
                       out="stage6_kaggle.ipynb", kdir="kaggle", slug="swb-ppo-plus", gpu=False),
     "bishop": dict(run="fc_bishop_v1", my_deck="きんちゃく", deck_label="ビショップ（きんちゃく・地害の兎型）", init_glob="ppo_*u*.onnx",
-                   init_name="ppo_fcplus_u77352.onnx", out="stage6_bishop_kaggle.ipynb", kdir="kaggle_bishop", slug="swb-ppo-bishop", gpu=True),
+                   init_name="ppo_fcplus_u77352.onnx", out="stage6_bishop_kaggle.ipynb", kdir="kaggle_bishop", slug="swb-ppo-bishop", gpu=False),
 }
 P = PRESETS[args.preset]
 if not args.slug:
@@ -91,7 +91,7 @@ BISHOP_INTRO = """
 （swb-core の wheel・`bundle.json`・`ppo_fcplus_u77352.onnx`・onnx の wheel）を Kaggle の「Datasets → New Dataset」で 1 つの Dataset にして、「Add Input」で付けます。
 同じ中身をまとめた `stage6/kaggle_bishop_input.zip` をそのままアップロードしても構いません（Kaggle が展開します）。
 
-- **GPU**：Settings → Accelerator で「GPU T4 x2」を選んでください（無くても回りますが遅くなります）。
+- **Internet・GPU は要りません**（どちらも Off のままで回ります）。電話番号の確認をして GPU が使えるようになったら、Settings → Accelerator で「GPU T4 x2」を選ぶと速くなります。Internet を On にすると、スマホ通知と Dataset への自動保存も使えます。
 - **相手デッキ**：SV AiRENA のランキング全体＋ランクマで当たった相手（約 250 デッキ）。ナイトメア・エルフは 2 倍、ビショップ（ミラー）は 1.5 倍多めに当てます。
 - **保存**：結果は Output の `ppo/fc_bishop_v1/` に残ります。Secret の `KAGGLE_API_TOKEN` と `CKPT_DATASET`（ナイトメアとは別の名前、例 `ユーザー名/swb-ppo-bishop`）があれば Dataset にも上げるので、次回は「Save & Run All」だけで続きからです（Internet が要ります）。
   別の学習の `policy_latest.pt` が入力にあっても、`ppo_fcplus_u77352.onnx` より進んでいなければ使いません。
@@ -191,9 +191,33 @@ if API and CKPT_DATASET:
     code("""
 # 4. 開始点を探して、作業フォルダ（Output）に用意する。優先順: last.pt（完全な続き）> policy_latest.pt（PPO の途中の方策）> ONNX > BC の best.pt
 import torch
+import fnmatch, zipfile
 SEARCH = [p for p in (DL, INP) if p.exists()]
+def walk_files(root):   # Kaggle の入力はリンクのこともあるので、リンクの先もたどる
+    for d, _, fs in os.walk(root, followlinks=True):
+        for f in fs:
+            yield Path(d) / f
+UNZ = KROOT / 'tmp' / 'input_unzipped'   # zip のまま入っていたら展開して探す
+for z in [p for root in SEARCH for p in walk_files(root) if p.suffix == '.zip']:
+    try:
+        zipfile.ZipFile(z).extractall(UNZ / z.stem); print('展開しました:', z)
+    except Exception as e:
+        print('展開できません:', z, e)
+if UNZ.exists():
+    SEARCH.append(UNZ)
+def show_inputs():
+    print('入力（/kaggle/input）の中身:')
+    n = 0
+    for f in (walk_files(INP) if INP.exists() else []):
+        print('  ', f); n += 1
+        if n >= 50:
+            print('   …'); break
+    if n == 0:
+        print('   （空です。右のパネルの「Add Input」で Dataset を付けてください）')
+def find(name):
+    return sorted({p for root in SEARCH for p in walk_files(root) if fnmatch.fnmatch(p.name, name)})
 def pip_wheels(pattern, pkg):   # 入力の wheel を入れる（Python の版に合うものが入る）。無ければネットから
-    for w in [p for root in SEARCH for p in sorted(root.rglob(pattern))]:
+    for w in find(pattern):
         if subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps', '--force-reinstall', str(w)], capture_output=True).returncode == 0:
             print(pkg, '←', w.name); return True
     if NET_OK:
@@ -211,8 +235,6 @@ def load(p):
     except Exception as e:
         print('読めません:', p, e); return {}
 
-def find(name):
-    return [p for root in SEARCH for p in sorted(root.rglob(name))]
 
 def run_of(st):
     return Path(str(st.get('args', {}).get('ckpt', ''))).name
@@ -282,6 +304,7 @@ if not resume and not INIT:
         print('見つけた best.pt:', [str(p) for p in c])
         BC_INIT = str(c[0]) if c else ''
     if not BC_INIT:
+        show_inputs()
         raise SystemExit('続き（last.pt / policy_latest.pt）も BC の best.pt も見つかりません。Dataset に入れて、右の Add Input で付けてください')
     INIT = BC_INIT
     print('BC から始めます:', BC_INIT)
