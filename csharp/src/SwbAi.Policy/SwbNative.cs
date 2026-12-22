@@ -254,6 +254,16 @@ public static partial class SwbNative
             }
         }
 
+        /// <summary>相手視点の局面も SetValueModel のモデルで採点する形に戻す。</summary>
+        public unsafe void ClearOpponentValueModel()
+        {
+            lock (Gate)
+            {
+                if (swb_teacher_set_opp_value_fn(_h, null, IntPtr.Zero) != 0) throw new SwbNativeException(TakeError());
+                if (_oppModel.IsAllocated) _oppModel.Free();
+            }
+        }
+
         /// <summary>局面 env で選ぶ行動番号（局面は進めない）。</summary>
         public int Act(Env env)
         {

@@ -134,6 +134,10 @@ class Bot:
         w, b, params = parse_cfg(cfg)
         alpha = params.pop("alpha", alpha)
         use_opp = params.pop("oppmodel", 0)
+        # oppclass=6 なら、相手のクラスがその番号のときだけ相手用モデルを使う
+        only = params.pop("oppclass", 0)
+        if only and int(only) != opp_class:
+            use_opp = 0
         self.t = lib.swb_teacher_new(w, b, seed)
         if not self.t:
             raise RuntimeError(last_error(lib))
@@ -322,6 +326,10 @@ def cmd_duel(args):
     jobs = []
     for p in range(args.pairs):
         opp_index = (args.first_deck + p) % n_opp
+        if os.environ.get("SWB_OPP_ONLY"):
+            # 相手デッキを番号で絞る（例: SWB_OPP_ONLY=15,16,17 でビショップだけ）
+            only = [int(x) for x in os.environ["SWB_OPP_ONLY"].split(",")]
+            opp_index = only[p % len(only)]
         for variant in range(4):
             jobs.append((args.lib, args.a, args.b, args.model, args.alpha, args.onnx_threads, args.seed + p, opp_index, variant))
     out = open(args.out, "a", encoding="utf-8") if args.out else None
