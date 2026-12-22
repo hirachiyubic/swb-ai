@@ -173,6 +173,12 @@ pub unsafe extern "C" fn swb_env_free(env: *mut Env) {
     }
 }
 
+/// 局面を複製する。元の局面は変えない。`swb_env_free` で解放。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_clone(env: *const Env) -> *mut Env {
+    guarded(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(env.as_ref().ok_or("null env")?.clone()))))
+}
+
 /// ハンドルの局面の V4 観測・合法手マスクを書き、合法手の説明 JSON を返す（swb_live_eval と同じ形）。
 #[no_mangle]
 pub unsafe extern "C" fn swb_env_eval(env: *mut Env, obs_out: *mut u8, mask_out: *mut u8) -> *mut c_char {
@@ -503,6 +509,19 @@ pub unsafe extern "C" fn swb_teacher_set_pool(t: *mut TeacherHandle, class_id: i
         m.insert(class_id, cards);
         t.belief = Arc::new(Belief::Pool(m));
         Ok(0)
+    })
+}
+
+/// 局面 env の手番側から見えない札を、相手の登録デッキ（`swb_teacher_set_pool`）から引き直した局面を作る（学習データ作り用）。
+/// 探索が葉で採点する局面と同じ種類の観測を取り出せる。env は変えない。失敗で null。`swb_env_free` で解放。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_world(t: *mut TeacherHandle, env: *mut Env, seed: u64) -> *mut Env {
+    guarded(std::ptr::null_mut(), || {
+        let t = t.as_ref().ok_or("null teacher")?;
+        let env = env.as_ref().ok_or("null env")?;
+        let mut rng = swb_core::search::rng::Rng::new(seed);
+        let w = swb_core::search::determinize::determinize(env, env.decision_player(), &t.belief, &mut rng).map_err(|e| format!("determinize: {e:?}"))?;
+        Ok(Box::into_raw(Box::new(w)))
     })
 }
 
