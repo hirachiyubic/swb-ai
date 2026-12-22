@@ -7,7 +7,7 @@ namespace SwbAi.Arena;
 /// SV AiRENA の本人視点 state を swb-core の LiveSpec（観察者 = me の公開局面 JSON）に組み立てる。
 /// swb_ffi がこれを swb-core の局面に戻し、BC モデルの入力（V4 観測）と合法手を作る。
 ///
-/// AiRENA が返さない情報（墓場の中身、効果による召喚・手札追加の履歴、紋章など）は省くか近似する。
+/// AiRENA が返さない情報（墓場の中身、効果による召喚・手札追加の履歴など）は省くか近似する。
 /// 近似の影響は selfplay/arena_sim.py の検証で測っている（README 参照）。
 /// </summary>
 public static class LiveSpecBuilder
@@ -21,7 +21,7 @@ public static class LiveSpecBuilder
 
     private static readonly HashSet<string> PlayKinds = ["Play", "PlayEnhanced", "PlayAsAmulet", "PlayAsAccelerate"];
 
-    public sealed record Options(bool History = true, bool Destroyed = true, bool Graveyard = true);
+    public sealed record Options(bool History = true, bool Destroyed = true, bool Graveyard = true, bool Crests = true, bool PublicHand = true);
 
     public static string Build(GameStateResponse s, CardDb cards, Options? options = null) =>
         BuildNode(s, cards, options).ToJsonString();
@@ -103,11 +103,14 @@ public static class LiveSpecBuilder
         }
         else
         {
-            d["hand"] = new JsonArray();
-            d["hand_hidden"] = p.HandCount;
+            // 相手の手札のうち、公開されたと分かっている札（場から戻った札など）
+            var known = o.PublicHand ? (p.PublicHand ?? []).Take(p.HandCount).Select(h => h.Card.CardId).ToList() : [];
+            d["hand"] = Ids(known);
+            d["hand_hidden"] = p.HandCount - known.Count;
         }
 
         d["board"] = Board(p, cards);
+        if (o.Crests) AddCrests(d, p);
 
         // プレイ履歴: actionHistory があればプレイ順とターン、なければ publicSpent（順不同）
         var played = new List<(int Card, int Turn)>();
@@ -177,6 +180,29 @@ public static class LiveSpecBuilder
             d["graveyard"] = Ids(gy);
         }
         return d;
+    }
+
+    /// <summary>クレスト（紋章と信仰）。表にないものと、同じものの2つ目以降は swb-core が受け取れないので省く。</summary>
+    private static void AddCrests(JsonObject d, PlayerState p)
+    {
+        var emblems = new JsonArray();
+        var faiths = new JsonArray();
+        var seen = new HashSet<string>();
+        foreach (var c in p.Crests)
+        {
+            if (CrestTable.Find(c.Definition) is not { } e || !seen.Add(e.Id)) continue;
+            if (e.IsFaith)
+            {
+                faiths.Add(new JsonObject { ["id"] = e.Id, ["value"] = c.Faith });
+                continue;
+            }
+            var o = new JsonObject { ["id"] = e.Id };
+            if (c.Countdown is int cd) o["countdown"] = cd;
+            if (c.UsedThisTurn && e.Once.Count > 0) o["once_per_turn_used"] = Ids(e.Once);
+            emblems.Add(o);
+        }
+        if (emblems.Count > 0) d["emblems"] = emblems;
+        if (faiths.Count > 0) d["faiths"] = faiths;
     }
 
     private static int DestroyedAtTurnStart(PlayerState p) => p.DestroyedCountAtTurnStart;

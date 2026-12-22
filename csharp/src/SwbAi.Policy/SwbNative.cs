@@ -82,6 +82,9 @@ public static partial class SwbNative
     private static unsafe partial int swb_teacher_set_pool(IntPtr t, long classId, long* ids, int n);
 
     [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_set_prior(IntPtr t, float* bonus, int n);
+
+    [LibraryImport(Lib)]
     private static partial int swb_teacher_act(IntPtr t, IntPtr env);
 
     [LibraryImport(Lib)]
@@ -182,6 +185,19 @@ public static partial class SwbNative
             return ParseActions(p);
         }
 
+        /// <summary>手番側から見た V4 観測と、合法手の説明。</summary>
+        public unsafe (byte[] Obs, IReadOnlyList<NativeAction> Actions) Observe()
+        {
+            var obs = new byte[ObsSize];
+            IntPtr p;
+            lock (Gate)
+            {
+                fixed (byte* o = obs) p = swb_env_eval(Handle, o, null);
+                if (p == IntPtr.Zero) throw new SwbNativeException(TakeError());
+            }
+            return (obs, ParseActions(p));
+        }
+
         public void Step(int action)
         {
             lock (Gate)
@@ -264,9 +280,47 @@ public static partial class SwbNative
             }
         }
 
+        private PolicyModel? _priorModel;
+        private float _priorWeight;
+
+        /// <summary>方策の対数確率がこの値より低い手は、この値とみなす（一度も見ていない手を完全には捨てない）。</summary>
+        public const float PriorFloor = -6f;
+
+        /// <summary>手ごとの評価値に weight × 方策の対数確率を足して手を選ぶ。効果の選択（choose）には使わない。null で外す。</summary>
+        public unsafe void SetPriorModel(PolicyModel? model, float weight)
+        {
+            _priorModel = model;
+            _priorWeight = weight;
+            lock (Gate)
+                if (swb_teacher_set_prior(_h, null, 0) != 0) throw new SwbNativeException(TakeError());
+        }
+
+        private unsafe void UpdatePrior(Env env)
+        {
+            if (_priorModel is null) return;
+            var (obs, acts) = env.Observe();
+            var bonus = PriorBonus(acts, () => _priorModel.Logits(obs), _priorWeight);
+            lock (Gate)
+                fixed (float* p = bonus)
+                    if (swb_teacher_set_prior(_h, p, bonus.Length) != 0) throw new SwbNativeException(TakeError());
+        }
+
+        /// <summary>合法手だけで正規化した対数確率 × weight（行動番号順）。効果の選択の途中なら空。</summary>
+        public static float[] PriorBonus(IReadOnlyList<NativeAction> acts, Func<float[]> logits, float weight)
+        {
+            if (acts.Count <= 1 || acts.Any(a => a.Desc.GetProperty("type").GetString() == "choose")) return [];
+            var l = logits();
+            double max = acts.Max(a => l[a.Action]);
+            double logSum = max + Math.Log(acts.Sum(a => Math.Exp(l[a.Action] - max)));
+            var bonus = new float[ActionSize];
+            foreach (var a in acts) bonus[a.Action] = weight * Math.Max(PriorFloor, (float)(l[a.Action] - logSum));
+            return bonus;
+        }
+
         /// <summary>局面 env で選ぶ行動番号（局面は進めない）。</summary>
         public int Act(Env env)
         {
+            UpdatePrior(env);
             lock (Gate)
             {
                 int a = swb_teacher_act(_h, env.Handle);
