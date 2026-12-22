@@ -3,3 +3,10 @@ __pycache__/
 .venv/
 .env
 results/
+bin/
+obj/
+*.user
+TestResults/
+native/swb_ffi/target/
+!native/bin/
+!native/bin/**

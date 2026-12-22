@@ -1,0 +1,185 @@
+using System.Text.Json;
+using SwbAi.Arena;
+using SwbAi.Core;
+
+namespace SwbAi.Policy;
+
+/// <summary>
+/// swb-core 付属の探索 Bot（教師）で手番の行動と効果の選択を決める Bot。
+/// AiRENA の state を LiveSpec に組み立てて swb-core の局面に戻し、そこで探索する。
+/// 相手の伏せ札は相手の登録デッキ（initialDeck、オープンデッキリスト制で公開）から推定する。
+/// マリガンと、局面を作れなかったときは RuleBot に任せる。
+/// </summary>
+public sealed class ArenaTeacherBot : IArenaBot, IDisposable
+{
+    private readonly CardDb _cards;
+    private readonly SwbNative.Teacher _teacher;
+    private readonly RuleBot _fallback;
+    private readonly IReadOnlyDictionary<int, int>? _mulliganKeep;
+    private PolicyModel? _oppValueModel;
+    private int? _oppValueClass;
+    private bool _oppValueOn;
+    private readonly Action<string> _log;
+
+    /// <summary>探索 Bot 同士の対戦で選んだ評価関数の重み（--weights を指定しないときに使う）。</summary>
+    public static readonly IReadOnlyDictionary<string, float> TunedWeights = new Dictionary<string, float>
+    {
+    };
+
+    public ArenaTeacherBot(CardDb cards, int worlds = 2, int beam = 8, ulong seed = 0, Action<string>? log = null,
+        IReadOnlyDictionary<string, float>? weights = null, PolicyModel? valueModel = null, float valueAlpha = 1f, int? worldChunk = null,
+        IReadOnlyDictionary<string, float>? search = null, PolicyModel? oppValueModel = null, int? oppValueClass = null,
+        IReadOnlyDictionary<int, int>? mulliganKeep = null, PolicyModel? priorModel = null, float priorWeight = 0.03f)
+    {
+        _cards = cards;
+        _teacher = new SwbNative.Teacher(worlds, beam, seed);
+        foreach (var (k, v) in weights ?? TunedWeights) _teacher.SetParam(k, v);
+        // 元の探索（compact=0）で世界を何個ずつ探索するか（既定 4）。0 で分けない。既定の「局面を小さく持つ探索」では使わない
+        if (worldChunk is { } wc) _teacher.SetParam("world_chunk", wc);
+        // 探索の作りの設定（compact、node_cap、reply_beam など。swb_teacher_set_param の名前）
+        foreach (var (k, v) in search ?? new Dictionary<string, float>()) _teacher.SetParam(k, v);
+        if (valueModel is not null) _teacher.SetValueModel(valueModel, valueAlpha);
+        // oppValueClass があれば、相手がそのクラスの対局でだけ相手用モデルを使う（対局の初めに切り替える）
+        if (valueModel is not null && oppValueModel is not null)
+        {
+            _oppValueModel = oppValueModel;
+            _oppValueClass = oppValueClass;
+            if (oppValueClass is null) _teacher.SetOpponentValueModel(oppValueModel);
+        }
+        // 上位の手をまねた方策の対数確率を、探索の評価値に足す
+        if (priorModel is not null) _teacher.SetPriorModel(priorModel, priorWeight);
+        _mulliganKeep = mulliganKeep;
+        _fallback = new RuleBot(cards) { MulliganKeep = mulliganKeep };
+        _log = log ?? (_ => { });
+        Name = $"teacher:{worlds}:{beam}" + (valueModel is null ? "" : $":value{valueAlpha}") + (priorModel is null ? "" : $":prior{priorWeight}");
+    }
+
+    public string Name { get; }
+    public int SearchMoves { get; private set; }
+    public int FallbackMoves { get; private set; }
+    /// <summary>リーサル計算（--search lethal_nodes=...）で手順が見つかり、その手を打った回数。</summary>
+    public int LethalMoves { get; private set; }
+    /// <summary>リーサル計算で手順が見つかった手番の数（同じ手番の続きの手は数えない）。</summary>
+    public int LethalTurns { get; private set; }
+    /// <summary>リーサル計算1回の最大時間（秒）。</summary>
+    public double LethalMaxSeconds { get; private set; }
+    private string _lastLethalTurn = "";
+    private ulong _lethalFound;
+    public IReadOnlyList<int>? PlannedChoices { get; private set; }
+
+    public int Choose(GameView view, IReadOnlyList<Candidate> candidates) => _fallback.Choose(view, candidates);
+
+    public int ChooseArena(GameStateResponse state, GameView view, IReadOnlyList<ArenaCandidate> pool)
+    {
+        PlannedChoices = null;
+        if (view.Phase == Phase.Main && pool.All(c => c.Candidate.Kind != ActKind.Mulligan))
+        {
+            foreach (var opt in new[] { new LiveSpecBuilder.Options(), new LiveSpecBuilder.Options(PublicHand: false), new LiveSpecBuilder.Options(Crests: false, PublicHand: false), new LiveSpecBuilder.Options(false, false, false, false, false) })
+            {
+                try
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    int i = Search(state, pool, opt);
+                    if (sw.Elapsed.TotalSeconds > 10) _log($"  探索に {sw.Elapsed.TotalSeconds:F0}秒かかりました");
+                    if (i >= 0)
+                    {
+                        SearchMoves++;
+                        return i;
+                    }
+                    _log("  探索の手が AiRENA の合法手と対応しませんでした。RuleBot で選びます");
+                    break;
+                }
+                catch (SwbNativeException e)
+                {
+                    _log($"  探索に失敗（{(opt.History ? "履歴あり" : "履歴なし")}・{(opt.Crests ? "紋章あり" : "紋章なし")}）: {e.Message}");
+                }
+            }
+        }
+        if (_mulliganKeep is not null)
+        {
+            // 相手のデッキは対局の初めから公開されているので、相手クラス別の表があればそちらを使う
+            var opp = state.YourSeat == 0 ? state.Battle.Second : state.Battle.First;
+            int cls = Decks.ClassOf(opp.InitialDeck.Select(c => c.CardId));
+            _fallback.MulliganKeep = ReferenceEquals(_mulliganKeep, Decks.NightmareMulligan) && Decks.NightmareMulliganByClass.TryGetValue(cls, out var t) ? t : _mulliganKeep;
+            if (pool.Any(c => c.Candidate.Kind == ActKind.Mulligan)) _log($"  マリガン: 相手クラス {cls}");
+        }
+        FallbackMoves++;
+        PlannedChoices = null;
+        return _fallback.Choose(view, pool.Select(p => p.Candidate).ToList());
+    }
+
+    private int Search(GameStateResponse state, IReadOnlyList<ArenaCandidate> pool, LiveSpecBuilder.Options opt)
+    {
+        var node = LiveSpecBuilder.BuildNode(state, _cards, opt);
+        string spec = node.ToJsonString();
+        var opp = state.YourSeat == 0 ? state.Battle.Second : state.Battle.First;
+        if (_oppValueModel is not null && _oppValueClass is { } only)
+        {
+            bool use = (int)node["opp"]!["class_id"]! == only;
+            if (use != _oppValueOn)
+            {
+                if (use) _teacher.SetOpponentValueModel(_oppValueModel); else _teacher.ClearOpponentValueModel();
+                _oppValueOn = use;
+                _log(use ? "  相手用モデルを使います" : "  相手用モデルを外します");
+            }
+        }
+        if (opp.InitialDeck.Count > 0)
+            _teacher.SetOpponentDeck((int)node["opp"]!["class_id"]!, opp.InitialDeck.Select(c => c.CardId).ToList());
+
+        using var env = new SwbNative.Env(spec);
+        using var specDoc = JsonDocument.Parse(spec);
+        int a = _teacher.Act(env);
+        var ls = _teacher.LethalStats();
+        if (ls[0] > 0) LethalMaxSeconds = Math.Max(LethalMaxSeconds, ls[4] / 1e6);
+        if (ls[1] > _lethalFound)
+        {
+            _lethalFound = ls[1];
+            LethalMoves++;
+            string turn = $"{state.GameId}:{state.Battle.TotalTurns}";
+            if (turn != _lastLethalTurn) { LethalTurns++; _lastLethalTurn = turn; _log($"  リーサル計算: このターンで倒し切る手順あり（{ls[4] / 1000.0:F0}ms）"); }
+        }
+        var acts = env.Actions();
+        var chosen = acts.FirstOrDefault(x => x.Action == a) ?? throw new SwbNativeException($"探索の手 {a} が合法手にありません");
+        // エクストラPP は AiRENA では自動で使われるので送らない。swb-core 側で使ってから次の手を選び直す
+        for (int k = 0; k < 2 && chosen.Desc.GetProperty("type").GetString() == "use_extra_pp"; k++)
+        {
+            env.Step(a);
+            a = _teacher.Act(env);
+            acts = env.Actions();
+            chosen = acts.FirstOrDefault(x => x.Action == a) ?? throw new SwbNativeException($"探索の手 {a} が合法手にありません");
+        }
+        var cand = SwbCoreAdapter.ToCandidate(chosen.Desc, specDoc.RootElement);
+        int index = ArenaPolicyBot.IndexOf(pool.Select(p => p.Candidate).ToList(), cand);
+        if (index < 0)
+        {
+            _log($"  対応なし: {cand} src={cand.Source} / 候補: {string.Join(", ", pool.Select(p => $"{p.Candidate.Kind}:{p.Candidate.Source}"))}");
+            return -1;
+        }
+
+        // 同じ局面で手を進め、続く効果の選択も探索で決める（AiRENA には相対番号の列で送る）
+        var choices = new List<int>();
+        env.Step(a);
+        for (int k = 0; k < 8; k++)
+        {
+            var opts = env.Actions();
+            if (opts.Count == 0 || opts.Any(o => o.Desc.GetProperty("type").GetString() != "choose")) break;
+            int c = _teacher.Act(env);
+            var targets = opts.Where(o => !IsControl(o.Desc)).ToList();
+            int rel = targets.FindIndex(o => o.Action == c);
+            if (rel < 0) break; // 確定・取り消しは送らない
+            choices.Add(rel);
+            env.Step(c);
+        }
+        PlannedChoices = choices.Count > 0 ? choices : null;
+        return index;
+    }
+
+    private static bool IsControl(JsonElement desc)
+    {
+        if (!desc.TryGetProperty("option", out var o) || !o.TryGetProperty("option_id", out var id)) return false;
+        string s = id.GetString() ?? "";
+        return s.EndsWith(":confirm") || s.EndsWith(":cancel") || s == "confirm" || s == "cancel";
+    }
+
+    public void Dispose() => _teacher.Dispose();
+}

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <None Include="../../../data/cards.json" Link="data/cards.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../data/crests.json" Link="data/crests.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../data/choice_hints.json" Link="data/choice_hints.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

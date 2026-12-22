@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../SwbAi.Core/SwbAi.Core.csproj" />
+  </ItemGroup>
+</Project>

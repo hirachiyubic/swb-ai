@@ -1,0 +1,980 @@
+//! swb-core を C# から呼ぶための C ABI。
+//!
+//! 使い方（C# 側 `SwbNative`）:
+//! 1. `swb_load_bundle(path)` で swb-core の data/bundle.json を読む（プロセスで1回）。
+//! 2. 自分の手番ごとに `swb_live_eval(spec_json, obs, mask)` を呼ぶ。spec_json は swb-core の
+//!    LiveSpec（観察者が me、主フェーズで選択待ちがない局面）。obs に V4 観測 1792 バイト、
+//!    mask に合法手 112 バイトを書き、各合法手の説明を JSON 文字列で返す。
+//! 3. 返った文字列は `swb_free_string` で解放する。失敗時は null を返し、`swb_last_error` で理由を読める。
+use std::cell::RefCell;
+use std::ffi::{c_char, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use swb_core::env::ACTION_SIZE;
+use swb_core::obs_v4::{self, OBS_V4_SIZE};
+use swb_core::search::live;
+use swb_core::env::Env;
+use swb_core::search::arena::TurnMemory;
+use swb_core::search::determinize::Belief;
+use swb_core::search::eval::{EvalPosition, Evaluator, Heuristic, Weights};
+use swb_core::engine::Engine;
+use swb_core::search::plan::PlanCfg;
+use swb_core::search::teacher::{analyze_with, make_pool, Analysis, LineCache, TeacherCfg};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+mod compact;
+pub use compact::{analyze_compact, CompactStats, Deeper};
+mod aggro;
+pub use aggro::AggroCfg;
+mod lethal;
+pub use lethal::{LethalCfg, LethalStats};
+
+thread_local! {
+    static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+fn set_error(msg: impl Into<String>) {
+    LAST_ERROR.with(|e| *e.borrow_mut() = msg.into());
+}
+
+unsafe fn read_str<'a>(p: *const c_char) -> Result<&'a str, String> {
+    if p.is_null() {
+        return Err("null string".into());
+    }
+    CStr::from_ptr(p).to_str().map_err(|e| format!("not UTF-8: {e}"))
+}
+
+fn into_raw(s: String) -> *mut c_char {
+    match CString::new(s) {
+        Ok(c) => c.into_raw(),
+        Err(_) => {
+            set_error("string contains NUL");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+fn guarded<T>(fallback: T, f: impl FnOnce() -> Result<T, String>) -> T {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            set_error(e);
+            fallback
+        }
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "panic".into());
+            set_error(format!("panic: {msg}"));
+            fallback
+        }
+    }
+}
+
+/// swb-core のバージョン（静的文字列。解放しない）。
+#[no_mangle]
+pub extern "C" fn swb_version() -> *const c_char {
+    static V: &[u8] = concat!("swb_ffi ", env!("CARGO_PKG_VERSION"), "\0").as_bytes();
+    V.as_ptr() as *const c_char
+}
+
+/// V4 観測のバイト数（1792）。
+#[no_mangle]
+pub extern "C" fn swb_obs_size() -> i32 {
+    OBS_V4_SIZE as i32
+}
+
+/// 行動空間の大きさ（112）。
+#[no_mangle]
+pub extern "C" fn swb_action_size() -> i32 {
+    ACTION_SIZE as i32
+}
+
+/// data/bundle.json を読む。成功で 0、失敗で -1。
+#[no_mangle]
+pub unsafe extern "C" fn swb_load_bundle(path: *const c_char) -> i32 {
+    guarded(-1, || {
+        let path = read_str(path)?;
+        if swb_core::bundle::is_loaded() {
+            return Ok(0);
+        }
+        swb_core::env::install_quiet_panic_hook();
+        swb_core::bundle::load_bundle(path)?;
+        Ok(0)
+    })
+}
+
+/// LiveSpec JSON から局面を作り、V4 観測（観察者視点）と合法手マスクを書く。
+/// 戻り値は合法手ごとの説明の JSON 配列 `[{"action":n,"desc":{...}},...]`（`swb_free_string` で解放）。
+#[no_mangle]
+pub unsafe extern "C" fn swb_live_eval(spec_json: *const c_char, obs_out: *mut u8, mask_out: *mut u8) -> *mut c_char {
+    guarded(std::ptr::null_mut(), || {
+        if obs_out.is_null() || mask_out.is_null() {
+            return Err("null output buffer".into());
+        }
+        if !swb_core::bundle::is_loaded() {
+            return Err("call swb_load_bundle first".into());
+        }
+        let spec: live::LiveSpec = serde_json::from_str(read_str(spec_json)?).map_err(|e| format!("LiveSpec: {e}"))?;
+        let mut env = live::build(&spec)?;
+        let me = env.decision_player();
+        let obs = std::slice::from_raw_parts_mut(obs_out, OBS_V4_SIZE);
+        obs.fill(0);
+        let unknown = env.v4_unknown.clone().unwrap_or_default();
+        obs_v4::encode_v4_with_unknown(&mut env, me, &unknown, obs).map_err(|e| format!("encode_v4: {e:?}"))?;
+        let mask = env.action_mask().map_err(|e| format!("action_mask: {e:?}"))?;
+        let mask_buf = std::slice::from_raw_parts_mut(mask_out, ACTION_SIZE);
+        let mut descs = Vec::new();
+        for (i, &legal) in mask.iter().enumerate().take(ACTION_SIZE) {
+            mask_buf[i] = legal as u8;
+            if legal {
+                descs.push(serde_json::json!({"action": i, "desc": live::describe(&mut env, i)}));
+            }
+        }
+        Ok(into_raw(serde_json::Value::Array(descs).to_string()))
+    })
+}
+
+/// 直近の失敗理由（`swb_free_string` で解放）。
+#[no_mangle]
+pub extern "C" fn swb_last_error() -> *mut c_char {
+    into_raw(LAST_ERROR.with(|e| e.borrow().clone()))
+}
+
+/// この DLL が返した文字列を解放する。
+#[no_mangle]
+pub unsafe extern "C" fn swb_free_string(p: *mut c_char) {
+    if !p.is_null() {
+        drop(CString::from_raw(p));
+    }
+}
+
+// ---- 局面ハンドル（効果の選択まで同じ局面で進めるため） ----
+
+/// LiveSpec JSON から局面を作ってハンドルを返す。失敗で null。`swb_env_free` で解放。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_open(spec_json: *const c_char) -> *mut Env {
+    guarded(std::ptr::null_mut(), || {
+        if !swb_core::bundle::is_loaded() {
+            return Err("call swb_load_bundle first".into());
+        }
+        let spec: live::LiveSpec = serde_json::from_str(read_str(spec_json)?).map_err(|e| format!("LiveSpec: {e}"))?;
+        Ok(Box::into_raw(Box::new(live::build(&spec)?)))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_free(env: *mut Env) {
+    if !env.is_null() {
+        drop(Box::from_raw(env));
+    }
+}
+
+/// ハンドルの局面の V4 観測・合法手マスクを書き、合法手の説明 JSON を返す（swb_live_eval と同じ形）。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_eval(env: *mut Env, obs_out: *mut u8, mask_out: *mut u8) -> *mut c_char {
+    guarded(std::ptr::null_mut(), || {
+        let env = env.as_mut().ok_or("null env")?;
+        eval_env(env, obs_out, mask_out)
+    })
+}
+
+/// 合法手 action で1手進める。成功で 0、失敗で -1。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_step(env: *mut Env, action: i32) -> i32 {
+    guarded(-1, || {
+        let env = env.as_mut().ok_or("null env")?;
+        let a = usize::try_from(action).map_err(|_| "negative action")?;
+        let m = env.action_mask().map_err(|e| format!("action_mask: {e:?}"))?;
+        if a >= ACTION_SIZE || !m[a] {
+            return Err(format!("action {a} is not legal"));
+        }
+        env.step(a).map_err(|e| format!("step: {e:?}"))?;
+        Ok(0)
+    })
+}
+
+unsafe fn eval_env(env: &mut Env, obs_out: *mut u8, mask_out: *mut u8) -> Result<*mut c_char, String> {
+    if !obs_out.is_null() {
+        let me = env.decision_player();
+        let obs = std::slice::from_raw_parts_mut(obs_out, OBS_V4_SIZE);
+        obs.fill(0);
+        let unknown = env.v4_unknown.clone().unwrap_or_default();
+        obs_v4::encode_v4_with_unknown(env, me, &unknown, obs).map_err(|e| format!("encode_v4: {e:?}"))?;
+    }
+    let mask = env.action_mask().map_err(|e| format!("action_mask: {e:?}"))?;
+    let mut descs = Vec::new();
+    for (i, &legal) in mask.iter().enumerate().take(ACTION_SIZE) {
+        if !mask_out.is_null() {
+            *mask_out.add(i) = legal as u8;
+        }
+        if legal {
+            descs.push(serde_json::json!({"action": i, "desc": live::describe(env, i)}));
+        }
+    }
+    Ok(into_raw(serde_json::Value::Array(descs).to_string()))
+}
+
+// ---- 探索 Bot（swb-core 付属の教師） ----
+
+/// 葉の局面の価値をホスト（C# の ONNX など）に問い合わせるコールバック。
+/// obs は n 行 × 1792 バイト（V4 観測、手番側の視点）。out に n 個の価値（手番側から見た -1〜1）を書き、成功で 0 を返す。
+/// 価値コールバック1回に渡す局面数の上限。
+pub const VALUE_BATCH: usize = 4096;
+
+pub type ValueFn = extern "C" fn(ctx: *mut std::ffi::c_void, obs: *const u8, n: i32, out: *mut f32) -> i32;
+
+struct CallbackEval {
+    f: ValueFn,
+    ctx: usize,
+    alpha: f32,
+    /// 相手視点の観測を採点するモデル（swb_teacher_set_opp_value_fn）。None なら f を使う。
+    opp: Option<(ValueFn, usize)>,
+    /// 探索を始めた側（swb_teacher_act が手番ごとに書く）。
+    root: std::sync::atomic::AtomicI64,
+    heur: Heuristic,
+    failed: std::sync::atomic::AtomicBool,
+    /// 同じ観測（1792 バイト）の価値は一度だけ問い合わせる。手順の前後だけ違って同じ局面に着く葉が多いため。
+    cache: std::sync::Mutex<ValueCache>,
+}
+
+/// 観測のハッシュ（128 ビット）→ コールバックの価値。
+#[derive(Default)]
+struct ValueCache {
+    map: HashMap<u128, f32>,
+    hits: u64,
+    asked: u64,
+}
+
+/// 価値のキャッシュに持つ件数の上限（超えたら空にする。1 件 30 バイトほど）。
+pub const VALUE_CACHE_MAX: usize = 200_000;
+
+fn obs_key(obs: &[u8]) -> u128 {
+    use std::hash::Hasher;
+    let mut a = std::collections::hash_map::DefaultHasher::new();
+    a.write(obs);
+    let mut b = std::collections::hash_map::DefaultHasher::new();
+    b.write_u64(0x9E37_79B9_7F4A_7C15);
+    b.write(obs);
+    ((a.finish() as u128) << 64) | b.finish() as u128
+}
+
+// 探索は threads=1 で回すので、コールバックは常に呼び出し元のスレッドから呼ばれる
+unsafe impl Sync for CallbackEval {}
+
+impl Evaluator for CallbackEval {
+    fn cancelled(&self) -> bool {
+        self.failed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn eval_batch(&self, items: &[(&Engine, i64)], out: &mut [f32]) {
+        self.heur.eval_batch(items, out)
+    }
+    fn eval_leaves(&self, items: &[(&Engine, i64)], out: &mut [f32]) {
+        let ps: Vec<_> = items.iter().map(|(e, me)| EvalPosition::first_page(e, *me)).collect();
+        self.eval_positions(&ps, out, true)
+    }
+    fn eval_positions(&self, items: &[EvalPosition<'_>], out: &mut [f32], leaves: bool) {
+        if !leaves {
+            return self.heur.eval_positions(items, out, false);
+        }
+        let Some((f2, ctx2)) = self.opp else {
+            return self.run(self.f, self.ctx, items, out);
+        };
+        // 観測の視点（次に手を選ぶ側）が探索を始めた側なら自分用のモデル、相手側なら相手用のモデルに問い合わせる
+        let root = self.root.load(std::sync::atomic::Ordering::Relaxed);
+        let (mut mine, mut theirs): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+        for (i, p) in items.iter().enumerate() {
+            let view = if p.engine.terminated() { p.perspective } else { p.engine.decision_player() };
+            if view == root { mine.push(i) } else { theirs.push(i) }
+        }
+        for (idx, f, ctx) in [(mine, self.f, self.ctx), (theirs, f2, ctx2)] {
+            if idx.is_empty() {
+                continue;
+            }
+            let sub: Vec<EvalPosition<'_>> = idx.iter().map(|&i| items[i]).collect();
+            let mut vals = vec![0f32; sub.len()];
+            self.run(f, ctx, &sub, &mut vals);
+            for (k, &i) in idx.iter().enumerate() {
+                out[i] = vals[k];
+            }
+        }
+    }
+    fn win_value(&self) -> f32 {
+        1.0
+    }
+}
+
+impl CallbackEval {
+    /// 葉の局面を 1 つのモデル（コールバック f）で採点し、手書き評価と混ぜる。
+    fn run(&self, f: ValueFn, fctx: usize, items: &[EvalPosition<'_>], out: &mut [f32]) {
+        let n = items.len();
+        if n == 0 {
+            return;
+        }
+        let osz = swb_core::obs_v4::OBS_V4_SIZE;
+        let mut heur = vec![0f32; n];
+        if self.alpha < 1.0 {
+            self.heur.eval_positions(items, &mut heur, true);
+        }
+        // 観測を作ってキャッシュを引き、初めての観測だけをコールバックに VALUE_BATCH 局面ずつ渡す
+        // （一度に渡す量で受け側のメモリのピークが決まるため）
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.map.len() > VALUE_CACHE_MAX {
+            cache.map.clear();
+        }
+        let cap = n.min(VALUE_BATCH);
+        let mut buf = vec![0u8; cap * osz];
+        let mut vals = vec![0f32; cap];
+        // (out の添字, 視点の反転, キー)。同じ呼び出しの中の重複は先に出たものを待つ
+        let mut asked: Vec<(usize, bool, u128)> = Vec::with_capacity(cap);
+        let mut later: Vec<(usize, bool, u128)> = vec![];
+        let mut row = vec![0u8; osz];
+        let mut pending: std::collections::HashSet<u128> = std::collections::HashSet::new();
+        let fail = |out: &mut [f32]| {
+            self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+            out.fill(f32::NAN);
+        };
+        let mix = |v: f32, flip: bool, h: f32| self.alpha * (if flip { -v } else { v }) + (1.0 - self.alpha) * h;
+        for (i, p) in items.iter().enumerate() {
+            let flip = match p.encode_value(&mut row) {
+                Ok(f) => f,
+                Err(_) => return fail(out),
+            };
+            let key = obs_key(&row);
+            cache.asked += 1;
+            if let Some(&v) = cache.map.get(&key) {
+                cache.hits += 1;
+                out[i] = mix(v, flip, heur[i]);
+                continue;
+            }
+            if !pending.insert(key) {
+                cache.hits += 1;
+                later.push((i, flip, key));
+                continue;
+            }
+            let k = asked.len();
+            buf[k * osz..(k + 1) * osz].copy_from_slice(&row);
+            asked.push((i, flip, key));
+            if asked.len() == cap || i + 1 == n {
+                if (f)(fctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
+                    return fail(out);
+                }
+                for (j, &(slot, flip, key)) in asked.iter().enumerate() {
+                    cache.map.insert(key, vals[j]);
+                    out[slot] = mix(vals[j], flip, heur[slot]);
+                }
+                asked.clear();
+            }
+        }
+        if !asked.is_empty() {
+            if (f)(fctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
+                return fail(out);
+            }
+            for (j, &(slot, flip, key)) in asked.iter().enumerate() {
+                cache.map.insert(key, vals[j]);
+                out[slot] = mix(vals[j], flip, heur[slot]);
+            }
+        }
+        for (slot, flip, key) in later {
+            match cache.map.get(&key) {
+                Some(&v) => out[slot] = mix(v, flip, heur[slot]),
+                None => return fail(out),
+            }
+        }
+    }
+}
+
+pub struct TeacherHandle {
+    cfg: TeacherCfg,
+    belief: Arc<Belief>,
+    ev: Heuristic,
+    net: Option<CallbackEval>,
+    memory: TurnMemory,
+    lines: LineCache,
+    seed: u64,
+    calls: u64,
+    /// 一度に探索する世界の数（0 で分けない）。探索が同時に抱える局面数、つまりメモリのピークを抑える。
+    world_chunk: usize,
+    /// 局面を小さく持つ探索（compact.rs）を使う。既定で有効。
+    compact: bool,
+    /// 直近の探索の規模（compact のときだけ）。
+    last: CompactStats,
+    /// 相手の応手のさらに先を読む設定（compact のときだけ）。
+    deeper: Deeper,
+    /// 探索の前に行うリーサル計算（lethal.rs）。nodes が 0 なら行わない。
+    lethal: LethalCfg,
+    lethal_stats: LethalStats,
+    /// 顔を詰める方針の加点（aggro.rs）。どちらも 0 なら何もしない。
+    aggro: AggroCfg,
+    /// マリガンで残す札（カード番号 → 残す最大枚数）。空なら従来のコスト基準。
+    mulligan: HashMap<i64, usize>,
+    /// 手ごとの加点（行動番号順、swb_teacher_set_prior）。空なら加点しない。
+    prior: Vec<f32>,
+    /// 直近の探索での、手ごとの平均評価値（加点前）。リーサル計算や手順の使い回しで決めたときは空。
+    last_q: Vec<(u16, f32)>,
+}
+
+/// 探索 Bot を作る（Python の swb_core.Teacher(worlds, beam, seed) と同じ既定値）。`swb_teacher_free` で解放。
+#[no_mangle]
+pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut TeacherHandle {
+    guarded(std::ptr::null_mut(), || {
+        if !swb_core::bundle::is_loaded() {
+            return Err("call swb_load_bundle first".into());
+        }
+        let cfg = TeacherCfg {
+            worlds: worlds.max(1) as usize,
+            plan: PlanCfg {
+                beam: beam.max(1) as usize,
+                per_root: 2,
+                max_depth: 40,
+                node_cap: 20000,
+                root_only: None,
+                leaf_top: 0,
+                leaf_by_first: true,
+                step_prior_k: 0,
+            },
+            reply: true,
+            reply_plan: PlanCfg {
+                beam: 6,
+                per_root: 1,
+                max_depth: 30,
+                node_cap: 4000,
+                root_only: None,
+                leaf_top: 0,
+                leaf_by_first: false,
+                step_prior_k: 0,
+            },
+            reply_firsts: 6,
+            reply_per_first: 3,
+            reply_cap: 14,
+            lethal_budget: 3000,
+            threads: 1,
+            mulligan_keep_cost: 3,
+            burst: None,
+            pool: make_pool(1),
+            reuse_lines: true,
+            prior_k: 0,
+            reply_weight: 1.0,
+        };
+        Ok(Box::into_raw(Box::new(TeacherHandle {
+            cfg,
+            belief: Arc::new(Belief::Pool(HashMap::new())),
+            ev: Heuristic { w: Weights::default() },
+            net: None,
+            memory: TurnMemory::default(),
+            lines: LineCache::default(),
+            seed,
+            calls: 0,
+            world_chunk: DEFAULT_WORLD_CHUNK,
+            compact: true,
+            last: CompactStats::default(),
+            deeper: Deeper::default(),
+            lethal: LethalCfg::default(),
+            lethal_stats: LethalStats::default(),
+            aggro: AggroCfg::default(),
+            mulligan: HashMap::new(),
+            prior: vec![],
+            last_q: vec![],
+        })))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_free(t: *mut TeacherHandle) {
+    if !t.is_null() {
+        drop(Box::from_raw(t));
+    }
+}
+
+/// 相手の伏せ札の推定に使うカード（相手の登録デッキ）を設定する。class_id ごとのカード一覧（重複込み）。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_pool(t: *mut TeacherHandle, class_id: i64, ids: *const i64, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let ids = if n <= 0 { &[][..] } else { std::slice::from_raw_parts(ids, n as usize) };
+        let mut cards = Vec::with_capacity(ids.len());
+        for &id in ids {
+            cards.push(swb_core::bundle::bundle().card(id).ok_or_else(|| format!("unknown card {id}"))?);
+        }
+        let mut m = HashMap::new();
+        m.insert(class_id, cards);
+        t.belief = Arc::new(Belief::Pool(m));
+        Ok(0)
+    })
+}
+
+/// 評価関数の重みや探索の設定を名前で変える（Python の Teacher.set_heuristic / reply_weight と同じ意味）。成功で 0、未知の名前で -1。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *const c_char, value: f32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let name = read_str(name)?;
+        if !value.is_finite() {
+            return Err(format!("{name} must be finite"));
+        }
+        if name == "world_chunk" {
+            if value < 0.0 {
+                return Err("world_chunk must be >= 0".into());
+            }
+            t.world_chunk = value as usize;
+            t.lines.invalidate();
+            return Ok(0);
+        }
+        // 探索の作りに関わる設定
+        match name {
+            "compact" => {
+                t.compact = value != 0.0;
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "lethal_nodes" | "lethal_worlds" | "lethal_ms" => {
+                if value < 0.0 || (name == "lethal_worlds" && value < 1.0) {
+                    return Err(format!("{name} is out of range"));
+                }
+                match name {
+                    "lethal_nodes" => t.lethal.nodes = value as usize,
+                    "lethal_worlds" => t.lethal.worlds = value as usize,
+                    _ => t.lethal.ms = value as u64,
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "face" | "setup" | "ep_hold" | "sep_hold" => {
+                if !(0.0..=1.0).contains(&value) {
+                    return Err(format!("{name} is out of range"));
+                }
+                match name {
+                    "face" => t.aggro.face = value,
+                    "setup" => t.aggro.setup = value,
+                    "ep_hold" => t.aggro.ep_hold = value,
+                    _ => t.aggro.sep_hold = value,
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "extra_plies" | "deep_top" => {
+                if value < 0.0 || (name == "deep_top" && value < 1.0) {
+                    return Err(format!("{name} is out of range"));
+                }
+                if name == "extra_plies" {
+                    t.deeper.plies = value as usize;
+                } else {
+                    t.deeper.top = value as usize;
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "node_cap" | "reply_node_cap" | "reply_beam" | "max_depth" | "reply_firsts" | "reply_per_first" | "reply_cap" => {
+                if value < 1.0 {
+                    return Err(format!("{name} must be >= 1"));
+                }
+                let v = value as usize;
+                match name {
+                    "node_cap" => t.cfg.plan.node_cap = v,
+                    "reply_node_cap" => t.cfg.reply_plan.node_cap = v,
+                    "reply_beam" => t.cfg.reply_plan.beam = v,
+                    "max_depth" => t.cfg.plan.max_depth = v,
+                    "reply_firsts" => t.cfg.reply_firsts = v,
+                    "reply_per_first" => t.cfg.reply_per_first = v,
+                    _ => t.cfg.reply_cap = v,
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            _ => {}
+        }
+        let w = &mut t.ev.w;
+        match name {
+            "hand_card" => w.hand_card = value,
+            "hand_power" => w.hand_power = value,
+            "hand_power_cap" => w.hand_power_cap = value,
+            "evo_point" => w.evo_point = value,
+            "super_evo_point" => w.super_evo_point = value,
+            "ephemeral" => w.ephemeral = value,
+            "threat" => w.threat = value,
+            "leader" => w.leader = value,
+            "unit_attack" => w.unit_attack = value,
+            "unit_health" => w.unit_health = value,
+            "amulet" => w.amulet = value,
+            "reply_weight" => t.cfg.reply_weight = value.clamp(0.0, 1.0),
+            other => return Err(format!("unknown param {other}")),
+        }
+        t.lines.invalidate();
+        Ok(0)
+    })
+}
+
+/// 探索の葉の評価をコールバックの価値に差し替える（alpha: 価値の重み、1 で価値だけ、残りは手書き評価）。f を NULL にすると手書き評価に戻す。
+/// 手書き評価の重み（swb_teacher_set_param）は呼ぶ前に設定しておく。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_value_fn(t: *mut TeacherHandle, f: Option<ValueFn>, ctx: *mut std::ffi::c_void, alpha: f32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        if !alpha.is_finite() {
+            return Err("alpha must be finite".into());
+        }
+        t.net = f.map(|f| CallbackEval {
+            f,
+            ctx: ctx as usize,
+            alpha: alpha.clamp(0.0, 1.0),
+            opp: None,
+            root: std::sync::atomic::AtomicI64::new(0),
+            heur: Heuristic { w: t.ev.w.clone() },
+            failed: std::sync::atomic::AtomicBool::new(false),
+            cache: Default::default(),
+        });
+        t.lines.invalidate();
+        Ok(0)
+    })
+}
+
+/// マリガンで残す札を決める。ids[i] を counts[i] 枚まで残し、ほかは全部戻す。n が 0 なら従来のコスト基準（3 以下を残す）。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_mulligan(t: *mut TeacherHandle, ids: *const i64, counts: *const i32, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        t.mulligan.clear();
+        if n > 0 {
+            if ids.is_null() || counts.is_null() {
+                return Err("null mulligan table".into());
+            }
+            for i in 0..n as usize {
+                t.mulligan.insert(*ids.add(i), (*counts.add(i)).max(0) as usize);
+            }
+        }
+        Ok(0)
+    })
+}
+
+/// 残す札の表に従ったマリガンの手。表が空か、マリガンの手番でなければ None。
+fn mulligan_by_table(env: &mut Env, table: &HashMap<i64, usize>) -> Option<usize> {
+    if table.is_empty() || env.core.state.phase() != swb_core::state::Phase::Mulligan {
+        return None;
+    }
+    let hand = &env.core.state.players[env.decision_player() as usize].hand;
+    let n = env.core.cfg.starting_hand.min(hand.len());
+    let mut kept: HashMap<i64, usize> = HashMap::new();
+    let mut mask = 0usize;
+    for (i, c) in hand.iter().take(n).enumerate() {
+        let id = c.definition.card_id;
+        let k = kept.entry(id).or_insert(0);
+        if *k < table.get(&id).copied().unwrap_or(0) {
+            *k += 1;
+        } else {
+            mask |= 1 << i;
+        }
+    }
+    let a = swb_core::env::CHOICE_OFFSET + mask;
+    env.action_mask().is_ok_and(|m| m.get(a).copied().unwrap_or(false)).then_some(a)
+}
+
+/// 相手視点の観測（相手が次に手を選ぶ局面）だけを別のコールバックで採点する。`swb_teacher_set_value_fn` の後に呼ぶ。
+/// 自分のデッキに特化したモデルと、相手のクラスも学習したモデルを使い分けるためのもの。f を NULL にすると元に戻す。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_opp_value_fn(t: *mut TeacherHandle, f: Option<ValueFn>, ctx: *mut std::ffi::c_void) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let net = t.net.as_mut().ok_or("set the value function first")?;
+        net.opp = f.map(|f| (f, ctx as usize));
+        net.cache = Default::default();
+        t.lines.invalidate();
+        Ok(0)
+    })
+}
+
+/// 既定では世界を 4 つずつ探索する。
+pub const DEFAULT_WORLD_CHUNK: usize = 4;
+
+/// `analyze_with` を世界 `chunk` 個ずつに分けて呼び、行動ごとの平均値を世界数で重みづけて合わせる。
+///
+/// swb-core は全世界の葉（局面の複製）を同時に持つので、メモリのピークは世界数に比例する
+/// （16 世界・ビーム 64 で数 GB、32 世界・ビーム 128 で 16GB 超）。分けて探索するとピークは `chunk` 世界ぶんで済む。
+/// 各世界の探索と採点は独立なので、合わせた平均は一度に探索したときと同じ推定になる（世界の乱数だけが変わる）。
+/// `chunk` が 0 か世界数以上なら、これまでどおり 1 回で探索する。
+fn analyze_chunked(
+    env: &mut Env,
+    cfg: &TeacherCfg,
+    belief: &Belief,
+    ev: &dyn Evaluator,
+    seed: u64,
+    visited: &std::collections::HashSet<u64>,
+    chunk: usize,
+) -> Analysis {
+    if chunk == 0 || cfg.worlds <= chunk {
+        return analyze_with(env, cfg, belief, ev, seed, visited);
+    }
+    let mut parts: Vec<(usize, Analysis)> = vec![];
+    let mut left = cfg.worlds;
+    let mut i = 0u64;
+    while left > 0 {
+        let n = left.min(chunk);
+        let mut c = cfg.clone();
+        c.worlds = n;
+        let out = analyze_with(env, &c, belief, ev, seed ^ i.wrapping_mul(0xD1B5_4A32_D192_ED03), visited);
+        // 失敗、または探索の要らない局面（合法手が 1 つ、マリガン）はそのまま返す
+        if out.error().is_some() || out.trivial {
+            return out;
+        }
+        parts.push((n, out));
+        left -= n;
+        i += 1;
+    }
+    let scored: Vec<&(usize, Analysis)> = parts.iter().filter(|(_, a)| !a.q.is_empty()).collect();
+    if scored.is_empty() {
+        return parts.swap_remove(0).1;
+    }
+    let mut actions: Vec<u16> = scored.iter().flat_map(|(_, a)| a.q.iter().map(|(x, _)| *x)).collect();
+    actions.sort_unstable();
+    actions.dedup();
+    let total: f32 = scored.iter().map(|(n, _)| *n as f32).sum();
+    let mut q: Vec<(u16, f32)> = Vec::with_capacity(actions.len());
+    for &a in &actions {
+        let mut sum = 0f32;
+        for (n, part) in &scored {
+            // その世界群で評価されなかった行動は最悪値で数える（全世界リーサルの世界群では負け扱い）
+            let floor = if part.all_lethal {
+                -part.q.iter().map(|(_, v)| *v).fold(f32::NEG_INFINITY, f32::max)
+            } else {
+                part.q.iter().map(|(_, v)| *v).fold(f32::INFINITY, f32::min)
+            };
+            let v = part.q.iter().find(|(x, _)| *x == a).map_or(floor, |(_, v)| *v);
+            sum += *n as f32 * v;
+        }
+        q.push((a, sum / total));
+    }
+    let best = q.iter().cloned().fold(None, |m: Option<(u16, f32)>, x| match m {
+        Some(b) if b.1 >= x.1 => Some(b),
+        _ => Some(x),
+    });
+    let action = best.map_or(parts[0].1.action, |b| b.0);
+    let line = parts
+        .iter()
+        .find(|(_, a)| a.action == action && !a.line.is_empty())
+        .map(|(_, a)| a.line.clone())
+        .unwrap_or_else(|| vec![action]);
+    // 読み筋をそのまま再利用できるのは、どの世界群でも同じ手順でリーサルが確定しているときだけ
+    let all_lethal = parts.iter().all(|(_, a)| a.all_lethal && a.line == line);
+    Analysis {
+        action,
+        q,
+        lethal_worlds: parts.iter().map(|(_, a)| a.lethal_worlds).sum(),
+        worlds: parts.iter().map(|(_, a)| a.worlds).sum(),
+        micros: parts.iter().map(|(_, a)| a.micros).sum(),
+        line,
+        all_lethal,
+        ..Analysis::default()
+    }
+}
+
+/// 評価値に手ごとの加点を足して最大の手を選ぶ（同点は番号の小さい手）。加点がなければ None。
+fn with_prior(q: &[(u16, f32)], prior: &[f32]) -> Option<u16> {
+    if prior.is_empty() {
+        return None;
+    }
+    let mut best: Option<(u16, f32)> = None;
+    for &(a, v) in q {
+        let s = v + prior.get(a as usize).copied().unwrap_or(0.0);
+        if best.map_or(true, |b| s > b.1) {
+            best = Some((a, s));
+        }
+    }
+    best.map(|b| b.0)
+}
+
+/// 次からの探索で、手ごとの評価値に足す加点（行動番号順に n 個）。n が 0 なら外す。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_prior(t: *mut TeacherHandle, bonus: *const f32, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        if n < 0 || n as usize > ACTION_SIZE || (n > 0 && bonus.is_null()) {
+            return Err("bad prior".into());
+        }
+        let v = if n == 0 { vec![] } else { std::slice::from_raw_parts(bonus, n as usize).to_vec() };
+        if v.iter().any(|x| !x.is_finite()) {
+            return Err("prior must be finite".into());
+        }
+        t.prior = v;
+        Ok(0)
+    })
+}
+
+/// 直近の `swb_teacher_act` の、手ごとの平均評価値（加点前）を書く。書いた個数を返す。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_last_q(t: *mut TeacherHandle, actions: *mut i32, values: *mut f32, cap: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_ref().ok_or("null teacher")?;
+        if actions.is_null() || values.is_null() || cap < 0 {
+            return Err("bad buffer".into());
+        }
+        let n = t.last_q.len().min(cap as usize);
+        for (i, &(a, v)) in t.last_q.iter().take(n).enumerate() {
+            *actions.add(i) = i32::from(a);
+            *values.add(i) = v;
+        }
+        Ok(n as i32)
+    })
+}
+
+/// 探索して手を選ぶ。戻り値は行動番号（0..112）、失敗で -1。局面は進めない。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let env = env.as_mut().ok_or("null env")?;
+        t.last_q.clear();
+        if t.cfg.reuse_lines {
+            if let Some(a) = t.lines.take(env) {
+                t.memory.visit(env);
+                return Ok(i32::from(a));
+            }
+        }
+        if let Some(a) = mulligan_by_table(env, &t.mulligan) {
+            t.memory.visit(env);
+            return Ok(a as i32);
+        }
+        let seed = t.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ t.calls.wrapping_add(1);
+        // リーサル計算：全世界で勝てる手順があれば、本体の探索をせずにその手順を打つ
+        if t.lethal.nodes > 0 {
+            if let Some(line) = lethal::solve(env, &t.belief, &t.lethal, seed ^ 0x1E7A1, &mut t.lethal_stats) {
+                t.memory.visit(env);
+                t.calls = t.calls.wrapping_add(1);
+                if t.cfg.reuse_lines {
+                    t.lines.store(env, &line, line[0]);
+                }
+                return Ok(i32::from(line[0]));
+            }
+        }
+        let visited = t.memory.visit(env);
+        if let Some(n) = &t.net {
+            n.root.store(env.decision_player(), std::sync::atomic::Ordering::Relaxed);
+        }
+        let base: &dyn Evaluator = match &t.net {
+            Some(n) => n,
+            None => &t.ev,
+        };
+        let aggro = aggro::Aggro { inner: base, cfg: t.aggro, root: env.decision_player() };
+        let ev: &dyn Evaluator = if t.aggro.active() { &aggro } else { base };
+        let out = if t.compact {
+            t.last = CompactStats::default();
+            analyze_compact(env, &t.cfg, &t.belief, ev, seed, &visited, &mut t.last, t.deeper)
+        } else {
+            analyze_chunked(env, &t.cfg, &t.belief, ev, seed, &visited, t.world_chunk)
+        };
+        if let Some(n) = &t.net {
+            if n.failed.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                return Err("value callback failed".into());
+            }
+        }
+        if let Some(e) = out.error() {
+            return Err(e.to_string());
+        }
+        t.calls = t.calls.wrapping_add(1);
+        t.last_q = out.q.clone();
+        // 倒し切れる手順があるときは加点で手を変えない
+        let action = if out.all_lethal { out.action } else { with_prior(&out.q, &t.prior).unwrap_or(out.action) };
+        if t.cfg.reuse_lines {
+            let line: &[u16] = if out.all_lethal { &out.line } else { &[] };
+            t.lines.store(env, line, action);
+        }
+        Ok(i32::from(action))
+    })
+}
+
+/// 直近の `swb_teacher_act` の探索の規模を out に書く（compact のときだけ意味がある）。
+/// 順に: 葉の数、展開した手の数、node_cap で打ち切られた探索の数、探索の数、価値の問い合わせ数（累計）、うちキャッシュで済んだ数（累計）。
+/// 書いた個数を返す。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_stats(t: *mut TeacherHandle, out: *mut u64, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        if out.is_null() {
+            return Err("null output buffer".into());
+        }
+        let (asked, hits) = match &t.net {
+            Some(net) => {
+                let c = net.cache.lock().unwrap_or_else(|e| e.into_inner());
+                (c.asked, c.hits)
+            }
+            None => (0, 0),
+        };
+        let vals = [t.last.leaves, t.last.expanded, t.last.capped, t.last.searches, asked, hits];
+        let k = vals.len().min(n.max(0) as usize);
+        std::slice::from_raw_parts_mut(out, k).copy_from_slice(&vals[..k]);
+        Ok(k as i32)
+    })
+}
+
+/// リーサル計算の記録（累計）を out に書く。順に: 計算した回数、見つかった回数、展開した手の数、
+/// かかった時間（マイクロ秒）、直近の計算の時間（マイクロ秒）、時間切れの回数。書いた個数を返す。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_lethal_stats(t: *mut TeacherHandle, out: *mut u64, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        if out.is_null() {
+            return Err("null output buffer".into());
+        }
+        let s = &t.lethal_stats;
+        let vals = [s.checks, s.found, s.nodes, s.micros, s.last_micros, s.timeouts];
+        let k = vals.len().min(n.max(0) as usize);
+        std::slice::from_raw_parts_mut(out, k).copy_from_slice(&vals[..k]);
+        Ok(k as i32)
+    })
+}
+
+// ---- 対局そのもの（設定どうしの直接対決用。両者の伏せ札を含む本当の局面） ----
+
+/// 40 枚ずつのデッキで対局を始める。first は先攻（0 か 1）。失敗で null。`swb_env_free` で解放。
+/// 探索 Bot は手番側から見える情報だけを使って伏せ札を推定するので、この局面をそのまま `swb_teacher_act` に渡してよい。
+#[no_mangle]
+pub unsafe extern "C" fn swb_game_new(
+    deck_a: *const i64,
+    class_a: i64,
+    deck_b: *const i64,
+    class_b: i64,
+    seed: u64,
+    first: i64,
+) -> *mut Env {
+    guarded(std::ptr::null_mut(), || {
+        if !swb_core::bundle::is_loaded() {
+            return Err("call swb_load_bundle first".into());
+        }
+        if deck_a.is_null() || deck_b.is_null() {
+            return Err("null deck".into());
+        }
+        let n = swb_core::env::CONSTRUCTED_DECK_SIZE;
+        let spec = swb_core::search::arena::GameSpec {
+            deck_a: std::slice::from_raw_parts(deck_a, n).to_vec(),
+            class_a,
+            deck_b: std::slice::from_raw_parts(deck_b, n).to_vec(),
+            class_b,
+            seed,
+            first,
+        };
+        Ok(Box::into_raw(Box::new(swb_core::search::arena::new_env(&spec)?)))
+    })
+}
+
+/// 局面の状態。0: p0 の番、1: p1 の番、2: p0 の勝ち、3: p1 の勝ち、4: 引き分けか打ち切り。失敗で -1。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_status(env: *mut Env) -> i32 {
+    guarded(-1, || {
+        let env = env.as_mut().ok_or("null env")?;
+        if env.core.terminated() || env.truncated {
+            return Ok(match env.core.state.winner() {
+                Some(0) => 2,
+                Some(1) => 3,
+                _ => 4,
+            });
+        }
+        Ok(env.decision_player() as i32)
+    })
+}
+
+/// 局面のターン数。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_turn(env: *mut Env) -> i64 {
+    guarded(-1, || Ok(env.as_ref().ok_or("null env")?.core.turn()))
+}

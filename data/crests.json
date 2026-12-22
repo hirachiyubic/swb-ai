@@ -1,0 +1,197 @@
+{
+ "新たなる少女・エース": {
+  "card": 10174110,
+  "id": "eudie_maiden_reborn",
+  "kind": "emblem"
+ },
+ "麗金花・ウンケイ": {
+  "card": 10524120,
+  "id": "unkei_goldbloom",
+  "kind": "emblem"
+ },
+ "歩む《愚者》・リンクル": {
+  "card": 10534110,
+  "id": "lhynkal_wandering_fool",
+  "kind": "emblem"
+ },
+ "波揺花・ユウベ": {
+  "card": 10544120,
+  "id": "yube_crestpetal",
+  "kind": "emblem",
+  "once": [
+   1
+  ]
+ },
+ "厳酷なる奥夜花": {
+  "card": 10553310,
+  "id": "rigor_of_the_nightblossom",
+  "kind": "emblem"
+ },
+ "充つ《恋人と節制》・ミルティオ＆ルーゼン": {
+  "card": 10554110,
+  "id": "milteo_luzen_truth",
+  "kind": "emblem"
+ },
+ "霧巻花・クキシロ": {
+  "card": 10564120,
+  "id": "kukishiro_mistbloom",
+  "kind": "emblem"
+ },
+ "廻る《運命の輪》・スロース": {
+  "card": 10574110,
+  "id": "slaus_negative_wheel",
+  "kind": "emblem"
+ },
+ "旧き天槍・ササニド": {
+  "card": 10614120,
+  "id": "ancient_heavenspear",
+  "kind": "faith"
+ },
+ "旧き天剣・イドメタ": {
+  "card": 10624120,
+  "id": "ancient_eldsword",
+  "kind": "faith"
+ },
+ "魔恋の慕情・シイム": {
+  "card": 10634110,
+  "id": "shymm_love_bewitched",
+  "kind": "emblem"
+ },
+ "旧き天書・リアントース": {
+  "card": 10664120,
+  "id": "ancient_tome",
+  "kind": "faith"
+ },
+ "特記標的・ヘイレムハニィ": {
+  "card": 10704110,
+  "id": "illamrita_designated_target",
+  "kind": "emblem"
+ },
+ "憂慮の縮小": {
+  "card": 10712310,
+  "id": "minimized_anxiety",
+  "kind": "emblem"
+ },
+ "害意の拡大": {
+  "card": 10713310,
+  "id": "magnified_malice",
+  "kind": "emblem"
+ },
+ "操嵩のアナテマ・ダストデイズ": {
+  "card": 10714110,
+  "id": "thestae_anathema_of_distortion",
+  "kind": "emblem"
+ },
+ "氷界の鹿王": {
+  "card": 10714120,
+  "id": "great_hart_glacial_realm",
+  "kind": "emblem"
+ },
+ "統音のアナテマ・ギルダリア": {
+  "card": 10724110,
+  "id": "gildaria_anathema_attunement",
+  "kind": "emblem"
+ },
+ "万食のアナテマ・ララアンセム": {
+  "card": 10734110,
+  "id": "laralem_anathema_of_gluttony",
+  "kind": "emblem"
+ },
+ "焦灰のアナテマ・バーンドナイト": {
+  "card": 10744110,
+  "id": "burnite_anathema_of_ash",
+  "kind": "emblem",
+  "once": [
+   1
+  ]
+ },
+ "マナリアスクリプター・ティコ": {
+  "card": 10833110,
+  "id": "tico_mysterian_spellcrafter",
+  "kind": "emblem"
+ },
+ "飛躍の姉妹・ベルディリア＆カステル": {
+  "card": 10864110,
+  "id": "verdilia_castelle_sisters",
+  "kind": "emblem"
+ },
+ "希望の光彩・リテュエル": {
+  "card": 10864120,
+  "id": "zoe_dazzling_hope",
+  "kind": "emblem"
+ },
+ "万術の咎人・セフィー": {
+  "card": 10934110,
+  "id": "sephie_maven_convict",
+  "kind": "emblem",
+  "once": [
+   0
+  ]
+ },
+ "イステンデッドVSマルチルゲート": {
+  "card": 10954110,
+  "id": "istyndet_vs_mitilykket",
+  "kind": "emblem"
+ },
+ "神紋の咎人・エルラーデ": {
+  "card": 10964110,
+  "id": "erralde_signet_convict",
+  "kind": "emblem"
+ },
+ "束刃の咎人・カットスロート": {
+  "card": 10974110,
+  "id": "cutthroat_fluxblade_convict",
+  "kind": "emblem",
+  "once": [
+   0
+  ]
+ },
+ "理想郷の神・レゼアル": {
+  "card": 11004110,
+  "id": "rezeal_goddess_of_nacreheim",
+  "kind": "emblem"
+ },
+ "鳥獣の述懐": {
+  "card": 11012310,
+  "id": "untamed_testimony",
+  "kind": "emblem"
+ },
+ "千金の大参謀・アルメリゼ": {
+  "card": 11024120,
+  "id": "almaelys_affluent_strategist",
+  "kind": "emblem"
+ },
+ "ノインハウエルの尋問": {
+  "card": 11033310,
+  "id": "noeinhowell_interrogation",
+  "kind": "emblem"
+ },
+ "迷歌探偵・ノインハウエル": {
+  "card": 11034110,
+  "id": "noeinhowell_hymnodic_detective",
+  "kind": "emblem",
+  "once": [
+   0
+  ]
+ },
+ "ドゥームズチェンジ・グレモリー": {
+  "card": 11054120,
+  "id": "gremory_doom_dispeller",
+  "kind": "emblem"
+ },
+ "不毛の証言": {
+  "card": 11063310,
+  "id": "fruitless_testimony",
+  "kind": "emblem"
+ },
+ "地害の三悪・ラピッドハット": {
+  "card": 11064110,
+  "id": "lapinette_calamity_of_desolation",
+  "kind": "emblem"
+ },
+ "ディメンションストレンジャー": {
+  "card": 11074120,
+  "id": "dimensional_wanderer",
+  "kind": "emblem"
+ }
+}
