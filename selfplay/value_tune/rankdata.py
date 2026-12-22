@@ -66,11 +66,11 @@ def work(paths):
                         if not h.terminated and h.decision_player!=seat: N.append(np.frombuffer(h.observation_v4(),np.uint8))
                     if len(N)>=5: out.append((np.stack([E]+(N+N[:1])[:6]),hash(d['gameId'])%10**9)); st['ok']+=1
                 except Exception as e: st[repr(e)[:70]]+=1
-    return out,st
+    sp.p.kill(); sp.p.wait(); return out,st
 if __name__=='__main__':
     fs=[f for f in sorted(glob.glob('/home/user/loop/pub/*.gz'))]; random.Random(5).shuffle(fs); fs=fs[:int(sys.argv[1])]
     with mp.Pool(3) as P: res=P.map(work,[fs[i:i+8] for i in range(0,len(fs),8)],chunksize=1)
     S=collections.Counter(); O=[]
     for o,s in res: O+=o; S+=s
     print(dict(S))
-    if O: np.savez_compressed('/home/user/loop/rank.npz',x=np.stack([o[0] for o in O]),g=np.array([o[1] for o in O])); print(len(O))
+    if O: np.savez_compressed(os.environ.get('RANK_OUT','/home/user/loop/rank.npz'),x=np.stack([o[0] for o in O]),g=np.array([o[1] for o in O])); print(len(O))

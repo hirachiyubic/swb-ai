@@ -20,7 +20,8 @@ def player(p, hand, is_second, init, me):
          'extraPpSpentThisTurn':False,'attackedLeaderThisTurn':False,'attackedLeaderPrevTurn':False,'combo':p['combo'],'rally':p['rally'],
          'handCount':p['handCount'],'deckCount':p['deckCount'],'graveyardCount':p['graveyardCount'],'banishedCount':p['banishedCount'],
          'destroyedCountAtTurnStart':len(p['destroyedFollowerCardIds']),'initialDeck':[ref(i) for i in init],
-         'destroyedFollowers':[ref(i) for i in p['destroyedFollowerCardIds']],'publicSpent':[],'board':board,'crests':[]}
+         'destroyedFollowers':[ref(i) for i in p['destroyedFollowerCardIds']],'publicSpent':[],'board':board,
+         'crests':[] if os.environ.get('NOCREST') else [{'definition':'クレスト：'+c['name'],'countdown':c['countdown'],'stage':c['stage'],'faith':c['faith'],'usedThisTurn':bool(c.get('usedThisTurn'))} for c in (p.get('crests') or [])]}
     if me:
         out['hand']=[{'card':ref(h['cardId']),'boosts':h['boosts'],'costModifier':0,'tempCostDelta':0,'atkMod':h['atkMod'],'defMod':h['defMod'],'kwMod':0,'fusedThisTurn':h['fusedThisTurn']} for h in hand]
         rest=collections.Counter(init); 

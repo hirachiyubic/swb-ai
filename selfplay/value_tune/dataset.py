@@ -29,7 +29,7 @@ def work(paths):
             if obs: np.savez(f"{O}/{d['gameId']}.npz",obs=np.stack(obs),meta=np.array(meta,np.int16))
             st['games']+=1
         except Exception as e: st['skip']+=1; st[repr(e)[:80]]+=1
-    return st
+    sp.p.kill(); sp.p.wait(); return st
 def decks_for(p):
     d=json.load(gzip.open(p,'rt')); return d['gameId'],(d['_meta']['firstAgentId'],d['_meta']['secondAgentId'])
 if __name__=='__main__':

@@ -18,9 +18,9 @@ def rk(n,R):
     v=-np.tanh(pred(n,R.reshape(-1,1792))).reshape(len(R),-1); d=v[:,:1]-v[:,1:]; ok=(R[:,1:]!=R[:,:1]).any(2)
     return '1位%.3f 対探索%.3f 対混ぜ%.3f 対ランダム%.3f'%((v.argmax(1)==0).mean(),(d>0)[:,:2][ok[:,:2]].mean(),(d>0)[:,2:5][ok[:,2:5]].mean(),(d>0)[:,5][ok[:,5]].mean())
 if __name__=='__main__':
-    Lv=np.load('/home/user/loop/leaves.npy'); cut=len(Lv)*9//10; z=np.load('/home/user/loop/rank.npz'); R=z['x']; gr=z['g']; te=gr%5==0
+    Lv=np.load('/home/user/loop/leaves.npy'); cut=len(Lv)*9//10; z=np.load(os.environ.get('RANK','/home/user/loop/rank.npz')); R=z['x']; gr=z['g']; te=gr%5==0
     out,b,lr,ep,lam,mu=sys.argv[1:7]; base={'F':BASE,'A':'/home/user/models/fc_allclass_v1.onnx'}.get(b,b); ev='eval' in sys.argv; OW=float(os.environ.get('OWN','3'))
-    X,M,g,cl,_=load(); X2,M2,g2,_,_=load('pubdata','pub'); y=M[:,1]; ho=np.random.RandomState(3).rand(g.max()+1)[g]<.2 if ev else np.zeros(len(y),bool)
+    X,M,g,cl,_=load(os.environ.get('OWND','data')); X2,M2,g2,_,_=load(os.environ.get('PUBD','pubdata'),'pub'); y=M[:,1]; ho=np.random.RandomState(3).rand(g.max()+1)[g]<.2 if ev else np.zeros(len(y),bool)
     if ev and mu=='0': print('元のまま 順位',len(R),rk(Net(BASE),R[te]),flush=True)
     n=fit4(np.concatenate([X[~ho],X2]),np.concatenate([y[~ho],M2[:,1]]),np.concatenate([W(g)[~ho]*OW,W(g2)]),Lv[:cut],R[~te] if ev else R,float(lr),int(ep),float(lam),float(mu),base)
     if ev: print(sys.argv[3:],'取り分け',['%.4f'%v for v in met(pred(n,X[ho]),y[ho],cl[ho],M[ho])],'順位',rk(n,R[te]),'葉 相関%.3f 幅%.3f→%.3f'%leafcorr(n,Lv[cut:]),flush=True)
