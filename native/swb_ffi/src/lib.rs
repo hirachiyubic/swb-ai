@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod compact;
-pub use compact::{analyze_compact, CompactStats, Deeper};
+pub use compact::{analyze_compact, CompactStats, Deeper, RaceCfg};
 mod aggro;
 pub use aggro::AggroCfg;
 mod lethal;
@@ -404,6 +404,8 @@ pub struct TeacherHandle {
     last: CompactStats,
     /// 相手の応手のさらに先を読む設定（compact のときだけ）。
     deeper: Deeper,
+    /// 相手のリーサルと次の自分の手番のリーサルを読む設定（compact のときだけ）。
+    race: RaceCfg,
     /// 探索の前に行うリーサル計算（lethal.rs）。nodes が 0 なら行わない。
     lethal: LethalCfg,
     lethal_stats: LethalStats,
@@ -472,6 +474,7 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             compact: true,
             last: CompactStats::default(),
             deeper: Deeper::default(),
+            race: RaceCfg::default(),
             lethal: LethalCfg::default(),
             lethal_stats: LethalStats::default(),
             aggro: AggroCfg::default(),
@@ -538,6 +541,19 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
                     "lethal_nodes" => t.lethal.nodes = value as usize,
                     "lethal_worlds" => t.lethal.worlds = value as usize,
                     _ => t.lethal.ms = value as u64,
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "opp_lethal" | "next_lethal" | "next_weight" | "next_top" => {
+                if value < 0.0 || (name == "next_weight" && value > 1.0) || (name == "next_top" && value < 1.0) {
+                    return Err(format!("{name} is out of range"));
+                }
+                match name {
+                    "opp_lethal" => t.race.opp_nodes = value as usize,
+                    "next_lethal" => t.race.next_nodes = value as usize,
+                    "next_weight" => t.race.next_weight = value,
+                    _ => t.race.next_top = value as usize,
                 }
                 t.lines.invalidate();
                 return Ok(0);
@@ -826,6 +842,8 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         let t = t.as_mut().ok_or("null teacher")?;
         let env = env.as_mut().ok_or("null env")?;
         t.last_q.clear();
+        // 探索せずに手を返すときに、前の手の記録が残らないようにする
+        t.last = CompactStats::default();
         if t.cfg.reuse_lines {
             if let Some(a) = t.lines.take(env) {
                 t.memory.visit(env);
@@ -864,8 +882,7 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         let aggro = aggro::Aggro { inner: base, cfg: acfg, root: env.decision_player() };
         let ev: &dyn Evaluator = if acfg.active() { &aggro } else { base };
         let out = if t.compact {
-            t.last = CompactStats::default();
-            analyze_compact(env, &t.cfg, &t.belief, ev, seed, &visited, &mut t.last, t.deeper)
+            analyze_compact(env, &t.cfg, &t.belief, ev, seed, &visited, &mut t.last, t.deeper, t.race)
         } else {
             analyze_chunked(env, &t.cfg, &t.belief, ev, seed, &visited, t.world_chunk)
         };
@@ -890,7 +907,8 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
 }
 
 /// 直近の `swb_teacher_act` の探索の規模を out に書く（compact のときだけ意味がある）。
-/// 順に: 葉の数、展開した手の数、node_cap で打ち切られた探索の数、探索の数、価値の問い合わせ数（累計）、うちキャッシュで済んだ数（累計）。
+/// 順に: 葉の数、展開した手の数、node_cap で打ち切られた探索の数、探索の数、価値の問い合わせ数（累計）、うちキャッシュで済んだ数（累計）、
+/// 相手のリーサルを調べた数、見つかった数、うち応手のビームが見落としていた数、次の自分の手番を調べた数、倒し切れた数、リーサル読みの時間（マイクロ秒）。
 /// 書いた個数を返す。
 #[no_mangle]
 pub unsafe extern "C" fn swb_teacher_stats(t: *mut TeacherHandle, out: *mut u64, n: i32) -> i32 {
@@ -906,7 +924,11 @@ pub unsafe extern "C" fn swb_teacher_stats(t: *mut TeacherHandle, out: *mut u64,
             }
             None => (0, 0),
         };
-        let vals = [t.last.leaves, t.last.expanded, t.last.capped, t.last.searches, asked, hits];
+        let l = &t.last;
+        let vals = [
+            l.leaves, l.expanded, l.capped, l.searches, asked, hits,
+            l.opp_checks, l.opp_lethal, l.opp_missed, l.next_checks, l.next_lethal, l.race_micros,
+        ];
         let k = vals.len().min(n.max(0) as usize);
         std::slice::from_raw_parts_mut(out, k).copy_from_slice(&vals[..k]);
         Ok(k as i32)

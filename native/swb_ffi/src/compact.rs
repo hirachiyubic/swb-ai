@@ -45,6 +45,29 @@ impl Default for Deeper {
     }
 }
 
+/// リーサル読みの設定。相手の応手を読むときに、相手と次の自分の手番の「倒し切り」を専用の探索で確かめる。
+///
+/// 応手のビーム（幅 6）は評価値の高い手から残すので、手札を使い切って顔を詰めるような手順を落としやすい。
+/// - `opp_nodes`: 相手の手番ごとに、相手がこちらを倒し切れるかを深さ優先で探す予算（0 で行わない）。
+///   相手の手札・山札は世界ごとに登録デッキから推定したものなので、世界の平均が「返しで負ける確率」になる
+/// - `next_nodes`: 相手の応手のあと、次の自分の手番で倒し切れるかを探す予算（0 で行わない）。
+///   相手が倒し切れない世界でだけ調べるので、「返しで死なないなら盤面を無視して次で倒す」が評価に入る
+#[derive(Clone, Copy, Debug)]
+pub struct RaceCfg {
+    pub opp_nodes: usize,
+    pub next_nodes: usize,
+    /// 次の手番で倒し切れるとき、評価値を勝ちにどれだけ近づけるか（0〜1）。
+    pub next_weight: f32,
+    /// 1 つの葉につき、次の手番を探索で調べる回数の上限（見つかった手順をなぞるだけのものは数えない）。
+    pub next_top: usize,
+}
+
+impl Default for RaceCfg {
+    fn default() -> Self {
+        RaceCfg { opp_nodes: 0, next_nodes: 0, next_weight: 0.5, next_top: 3 }
+    }
+}
+
 /// 探索の規模の記録（診断用）。
 #[derive(Default, Clone, Copy, Debug)]
 pub struct CompactStats {
@@ -56,6 +79,18 @@ pub struct CompactStats {
     pub capped: u64,
     /// 探索の数（世界ごとの自分の手番＋相手の応手）。
     pub searches: u64,
+    /// 相手の倒し切りを調べた局面の数。
+    pub opp_checks: u64,
+    /// そのうち、相手が倒し切れた数。
+    pub opp_lethal: u64,
+    /// そのうち、応手のビームでは見つかっていなかった数。
+    pub opp_missed: u64,
+    /// 次の自分の手番を調べた局面の数。
+    pub next_checks: u64,
+    /// そのうち、自分が倒し切れた数。
+    pub next_lethal: u64,
+    /// リーサル読みにかかった時間（マイクロ秒）。
+    pub race_micros: u64,
 }
 
 fn fail(env: &Env, issue: SearchIssue) -> SearchFailure {
@@ -554,6 +589,91 @@ fn replay(root: &Env, seq: &[u16]) -> Result<Env, SearchFailure> {
     Ok(env)
 }
 
+/// `x` がこの手番で相手リーダーを倒し切る手順。
+fn kill_line(env: &Env, x: i64, nodes: usize, stats: &mut Stats) -> Result<Option<Vec<u16>>, SearchFailure> {
+    let mut st = Stats::default();
+    let line = find_lethal(env, x, nodes, None, &mut st);
+    let err = st.first_error.take();
+    stats.add(&st);
+    err.map_or(Ok(line), Err)
+}
+
+/// 手順をなぞって `x` が勝てるか。打てない手があればそこで終わる。
+fn line_wins(env: &Env, x: i64, line: &[u16]) -> bool {
+    let mut e = env.clone();
+    for &a in line {
+        if done(&e, x) || e.step(a as usize).is_err() {
+            break;
+        }
+    }
+    e.core.state.winner() == Some(x)
+}
+
+/// 相手の応手のあとの `me` から見た値。相手は、次の `me` の手番で倒し切られることも踏まえて一番良い応手を選ぶ。
+///
+/// 相手にとって良い応手から順に、次の手番で `me` が倒し切れるかを調べる。倒し切れるならその応手の値を
+/// `next_weight` だけ勝ちに近づけて選び直し、倒し切れない応手が一番になったところで決める。
+/// 応手どうしは似た局面が多いので、前の応手で見つかった手順をなぞって済むものは探し直さない。
+#[allow(clippy::too_many_arguments)]
+fn after_reply(
+    world: &Env,
+    seq: &[u16],
+    replies: &[CLeaf],
+    values: &[f32],
+    me: i64,
+    win: f32,
+    race: &RaceCfg,
+    stats: &mut Stats,
+    cs: &mut CompactStats,
+) -> Result<Option<f32>, SearchFailure> {
+    if replies.is_empty() {
+        return Ok(None);
+    }
+    // me から見た値。相手は小さいものを選ぶ
+    let mut order: Vec<(f32, usize)> = replies.iter().enumerate().map(|(i, l)| (-values[l.slot], i)).collect();
+    order.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+    let start = replay(world, seq)?;
+    let mut known: HashMap<u64, bool> = HashMap::new();
+    let mut lines: Vec<Vec<u16>> = vec![];
+    let mut best = f32::INFINITY;
+    let mut checks = 0usize;
+    for (v, i) in order {
+        if v >= best {
+            break;
+        }
+        let l = &replies[i];
+        if !l.reply {
+            best = v;
+            break;
+        }
+        let env = replay(&start, &l.seq)?;
+        let key = state_key(&env);
+        let kill = match known.get(&key) {
+            Some(&k) => k,
+            None => {
+                let mut k = lines.iter().any(|line| line_wins(&env, me, line));
+                if !k && checks < race.next_top {
+                    checks += 1;
+                    if let Some(line) = kill_line(&env, me, race.next_nodes, stats)? {
+                        lines.push(line);
+                        k = true;
+                    }
+                }
+                cs.next_checks += 1;
+                cs.next_lethal += k as u64;
+                known.insert(key, k);
+                k
+            }
+        };
+        if !kill {
+            best = v;
+            break;
+        }
+        best = best.min(v + race.next_weight * (win - v));
+    }
+    Ok(Some(best))
+}
+
 fn worlds_values(
     root: &Env,
     cfg: &TeacherCfg,
@@ -564,6 +684,7 @@ fn worlds_values(
     stats: &mut Stats,
     cs: &mut CompactStats,
     deeper: Deeper,
+    race: RaceCfg,
 ) -> Result<(Vec<WorldResult>, bool), SearchFailure> {
     let win = win_value(root, ev)?;
     let me = root.decision_player();
@@ -690,15 +811,44 @@ fn worlds_values(
     } else if !needs.is_empty() {
         let mut sink = LeafSink::new(ev, win);
         let mut slots: Vec<Vec<usize>> = Vec::with_capacity(needs.len());
+        // 次の手番のリーサルを調べるときだけ、応手の手順も残す
+        let mut replies: Vec<Vec<CLeaf>> = vec![];
         let none = HashSet::new();
         for &k in &needs {
             let (w, _, i) = cands[k];
             let env = replay(&worlds[w], &leaves[w][i].seq)?;
             let rl = plan(&env, opp, ev, &cfg.reply_plan, &none, &mut sink, cs)?;
             slots.push(rl.iter().map(|l| l.slot).collect());
+            if race.opp_nodes > 0 {
+                let t0 = Instant::now();
+                cs.opp_checks += 1;
+                let seen = rl.iter().any(|l| l.won);
+                if seen || kill_line(&env, opp, race.opp_nodes, stats)?.is_some() {
+                    cs.opp_lethal += 1;
+                    cs.opp_missed += !seen as u64;
+                    reply_of.insert(k, -win);
+                }
+                cs.race_micros += t0.elapsed().as_micros() as u64;
+            }
+            if race.next_nodes > 0 {
+                replies.push(rl);
+            }
         }
         sink.flush()?;
         for (j, &k) in needs.iter().enumerate() {
+            if reply_of.contains_key(&k) {
+                continue;
+            }
+            if race.next_nodes > 0 {
+                let (w, _, i) = cands[k];
+                let t0 = Instant::now();
+                let v = after_reply(&worlds[w], &leaves[w][i].seq, &replies[j], &sink.values, me, win, &race, stats, cs)?;
+                cs.race_micros += t0.elapsed().as_micros() as u64;
+                if let Some(v) = v {
+                    reply_of.insert(k, v);
+                }
+                continue;
+            }
             if let Some(best) =
                 slots[j].iter().map(|&s| sink.values[s]).fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x))))
             {
@@ -765,6 +915,7 @@ pub fn analyze_compact(
     visited: &HashSet<u64>,
     cs: &mut CompactStats,
     deeper: Deeper,
+    race: RaceCfg,
 ) -> Analysis {
     let unsupported = cfg.prior_k > 0
         || cfg.plan.step_prior_k > 0
@@ -796,7 +947,7 @@ pub fn analyze_compact(
     let mut seeder = Rng::new(seed);
     let seeds: Vec<u64> = (0..worlds).map(|_| seeder.next_u64()).collect();
     let root: &Env = env;
-    let (results, all_lethal) = match worlds_values(root, cfg, belief, ev, &seeds, visited, &mut out.stats, cs, deeper) {
+    let (results, all_lethal) = match worlds_values(root, cfg, belief, ev, &seeds, visited, &mut out.stats, cs, deeper, race) {
         Ok(r) => r,
         Err(e) => return abort(out, e),
     };
@@ -835,4 +986,104 @@ pub fn analyze_compact(
     out.line = consensus_line(&results, out.action);
     out.micros = started.elapsed().as_micros() as u64;
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use swb_core::search::eval::{Heuristic, Weights};
+    use swb_core::search::scenario::{build, ScenarioSpec};
+
+    /// me はナイトメア、相手はエルフ。どちらも手札なし、盤面はバニラ。
+    fn position(me_hp: i64, opp_hp: i64, mine: serde_json::Value, theirs: serde_json::Value) -> Env {
+        if !swb_core::bundle::is_loaded() {
+            // ほかのテストと同時に読んだときは、先に読んだほうが残る
+            let _ = swb_core::bundle::load_bundle(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/swb_bundle.json"));
+        }
+        let spec: ScenarioSpec = serde_json::from_value(json!({
+            "turn": 9,
+            "me": {"class_id": 5, "hp": me_hp, "pp": 0, "max_pp": 5, "board": mine},
+            "opp": {"class_id": 1, "hp": opp_hp, "pp": 0, "max_pp": 4, "board": theirs},
+        }))
+        .unwrap();
+        build(&spec).unwrap()
+    }
+
+    fn search(env: &mut Env, race: RaceCfg) -> (Analysis, CompactStats) {
+        let vanilla = env.core.p(1).deck[0].card;
+        let belief = Belief::Pool(HashMap::from([(1, vec![vanilla; 40])]));
+        let plan = PlanCfg {
+            beam: 16, per_root: 2, max_depth: 40, node_cap: 20000, root_only: None, leaf_top: 0, leaf_by_first: true, step_prior_k: 0,
+        };
+        let cfg = TeacherCfg {
+            worlds: 2,
+            reply_plan: PlanCfg { beam: 6, per_root: 1, leaf_by_first: false, ..plan.clone() },
+            plan,
+            reply: true,
+            reply_firsts: 6,
+            reply_per_first: 3,
+            reply_cap: 14,
+            lethal_budget: 3000,
+            threads: 1,
+            mulligan_keep_cost: 3,
+            burst: None,
+            pool: swb_core::search::teacher::make_pool(1),
+            reuse_lines: true,
+            prior_k: 0,
+            reply_weight: 1.0,
+        };
+        let ev = Heuristic { w: Weights::default() };
+        let mut cs = CompactStats::default();
+        let out = analyze_compact(env, &cfg, &belief, &ev, 7, &HashSet::new(), &mut cs, Deeper::default(), race);
+        assert!(out.error().is_none(), "{:?}", out.error());
+        (out, cs)
+    }
+
+    fn face() -> u16 {
+        ATTACK_OFFSET as u16
+    }
+
+    fn q(a: &Analysis, action: u16) -> f32 {
+        a.q.iter().find(|x| x.0 == action).unwrap().1
+    }
+
+    const RACE: RaceCfg = RaceCfg { opp_nodes: 500, next_nodes: 500, next_weight: 0.5, next_top: 3 };
+
+    #[test]
+    fn kill_line_sees_ward() {
+        let unit = json!([{"atk": 5, "hp": 5}]);
+        let mut open = position(5, 20, json!([]), unit.clone());
+        open.step(END_TURN).unwrap();
+        let mut ward = position(5, 20, json!([{"atk": 1, "hp": 9, "kw": ["守护"]}]), unit);
+        ward.step(END_TURN).unwrap();
+        let mut st = Stats::default();
+        assert!(kill_line(&open, 1, 500, &mut st).unwrap().is_some());
+        assert!(kill_line(&ward, 1, 500, &mut st).unwrap().is_none());
+    }
+
+    /// 返しで死なないなら、次の手番で倒し切れる「顔」の評価が上がる。
+    #[test]
+    fn next_turn_lethal_raises_face_when_safe() {
+        let mine = json!([{"atk": 6, "hp": 9}, {"atk": 6, "hp": 9}]);
+        let theirs = json!([{"atk": 2, "hp": 6}]);
+        let (base, _) = search(&mut position(20, 20, mine.clone(), theirs.clone()), RaceCfg::default());
+        let (race, cs) = search(&mut position(20, 20, mine, theirs), RACE);
+        assert_eq!(cs.opp_lethal, 0);
+        assert!(cs.next_lethal > 0);
+        assert!(q(&race, face()) > q(&base, face()) + 0.05, "{} {}", q(&race, face()), q(&base, face()));
+        assert!(race.q.iter().all(|x| x.1 <= 1.0));
+    }
+
+    /// 返しで死ぬなら、次の手番で倒し切れる形でも顔には行かず、相手のフォロワーを倒す。
+    #[test]
+    fn defends_when_opponent_has_lethal() {
+        let (race, cs) = search(
+            &mut position(4, 20, json!([{"atk": 6, "hp": 9}]), json!([{"atk": 4, "hp": 6}])),
+            RACE,
+        );
+        assert!(cs.opp_lethal > 0);
+        assert_eq!(race.action, face() + 1);
+        assert!(q(&race, END_TURN as u16) < q(&race, race.action));
+    }
 }

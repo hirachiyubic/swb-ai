@@ -166,8 +166,8 @@ class Bot:
         self.times.append(time.perf_counter() - t)
         if a < 0:
             raise RuntimeError("act: " + last_error(self.lib))
-        buf = (C.c_uint64 * 6)()
-        self.lib.swb_teacher_stats(self.t, buf, 6)
+        buf = (C.c_uint64 * 12)()
+        self.lib.swb_teacher_stats(self.t, buf, 12)
         self.stats.append(list(buf))
         return a
 
