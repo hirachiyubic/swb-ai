@@ -100,7 +100,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             // 相手のデッキは対局の初めから公開されているので、相手クラス別の表があればそちらを使う
             var opp = state.YourSeat == 0 ? state.Battle.Second : state.Battle.First;
             int cls = Decks.ClassOf(opp.InitialDeck.Select(c => c.CardId));
-            _fallback.MulliganKeep = ReferenceEquals(_mulliganKeep, Decks.NightmareMulligan) && Decks.NightmareMulliganByClass.TryGetValue(cls, out var t) ? t : _mulliganKeep;
+            _fallback.MulliganKeep = Decks.MulliganFor(_mulliganKeep, cls);
             if (pool.Any(c => c.Candidate.Kind == ActKind.Mulligan)) _log($"  マリガン: 相手クラス {cls}");
         }
         FallbackMoves++;

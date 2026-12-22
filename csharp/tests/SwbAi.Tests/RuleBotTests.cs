@@ -121,6 +121,7 @@ public class DeckTests
     [InlineData("nightmare")]
     [InlineData("royal")]
     [InlineData("bishop")]
+    [InlineData("bishop-ex")]
     public void Deck_Has40KnownCardsAndAtMost3Copies(string name)
     {
         var deck = Decks.ByName(name);
@@ -150,5 +151,18 @@ public class DeckTests
         // どのクラスの表も、ナイトメアの40枚にある札だけを、入っている枚数まで
         Assert.All(Decks.NightmareMulliganByClass.Values, t => Assert.All(t, kv => Assert.InRange(kv.Value, 1, Decks.Nightmare[kv.Key])));
         Assert.Equal(7, Decks.NightmareMulliganByClass.Count);
+    }
+
+    [Fact]
+    public void BishopMulligan_KeepsKeyCardsAndSwitchesByOpponentClass()
+    {
+        Assert.Equal(7, Decks.BishopMulliganByClass.Count);
+        Assert.All(Decks.BishopMulliganByClass.Values, t => Assert.All(t, kv => Assert.InRange(kv.Value, 1, Math.Max(Decks.Bishop.GetValueOrDefault(kv.Key), Decks.BishopEx.GetValueOrDefault(kv.Key)))));
+        Assert.Same(Decks.BishopMulliganByClass[1], Decks.MulliganFor(Decks.BishopMulligan, 1));
+        Assert.Same(Decks.BishopMulligan, Decks.MulliganFor(Decks.BishopMulligan, 0));
+        Assert.Same(Decks.NightmareMulliganByClass[6], Decks.MulliganFor(Decks.NightmareMulligan, 6));
+        // ラピッドハットは重いが残し、荒廃の繁殖は戻す
+        var bot = new RuleBot(CardDb.LoadDefault()) { MulliganKeep = Decks.MulliganFor(Decks.BishopMulligan, 5) };
+        Assert.Equal([1], bot.MulliganReturns([new HandCard(0, 11064110, 5), new HandCard(1, 11062310, 3)]).Order());
     }
 }

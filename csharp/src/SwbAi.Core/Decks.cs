@@ -39,16 +39,26 @@ public static class Decks
         [11062120] = 1, [11062310] = 3, [11063110] = 3, [11063310] = 3, [11064110] = 3,
     };
 
+    /// <summary>上位の「地害の兎」型でいちばん多い、愛の天使・エクシアス3枚入りの40枚（mm998ビショップ2 など、2026-12-22 時点）。
+    /// レート1560以上のビショップの公開対局では、Bishop の型よりエルフ戦の勝率が高い（37.5% 対 28.3%）。</summary>
+    public static readonly IReadOnlyDictionary<int, int> BishopEx = new Dictionary<int, int>
+    {
+        [10061210] = 2, [10062210] = 3, [10861110] = 3, [10861120] = 2, [10863110] = 3,
+        [10864120] = 3, [10962120] = 3, [11001110] = 3, [11002110] = 3, [11061110] = 1,
+        [11062110] = 2, [11062310] = 3, [11063110] = 3, [11063310] = 3, [11064110] = 3,
+    };
+
     public const int NemesisClassId = 7;
 
-    /// <summary>名前（nemesis / nightmare / royal / bishop）からデッキを引く。</summary>
+    /// <summary>名前（nemesis / nightmare / royal / bishop / bishop-ex）からデッキを引く。</summary>
     public static IReadOnlyDictionary<int, int> ByName(string name) => name.ToLowerInvariant() switch
     {
         "nemesis" => Nemesis,
         "nightmare" => Nightmare,
         "royal" => Royal,
         "bishop" => Bishop,
-        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop のどれかです（{name}）"),
+        "bishop-ex" => BishopEx,
+        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop / bishop-ex のどれかです（{name}）"),
     };
 
     /// <summary>
@@ -83,6 +93,34 @@ public static class Decks
         [7] = new Dictionary<int, int> { [10052110] = 1, [10651120] = 1, [10752110] = 1, [10753310] = 1, [10754110] = 1, [10951120] = 1, [10952110] = 1, [10954110] = 1, [11002110] = 1, [11054120] = 2 }, // ネメシス
     };
 
+    /// <summary>ビショップ（兎型）のマリガンで残す札。相手クラスが分からないときに使う。</summary>
+    public static readonly IReadOnlyDictionary<int, int> BishopMulligan = new Dictionary<int, int>
+    {
+        [10062210] = 2, // 有翼の石像
+        [10861110] = 2, // 図書室の魔女・リリウム
+        [10864120] = 2, // 希望の光彩・リテュエル
+        [10962120] = 2, // ミラクルアルミラージ
+        [11001110] = 1, // 愛の天使・エクシアス
+        [11002110] = 2, // 信心の天使・デュナメス
+        [11064110] = 2, // 地害の三悪・ラピッドハット
+        [11062110] = 1, // 地害の調教師
+    };
+
+    /// <summary>
+    /// 相手クラス別（1 エルフ〜7 ネメシス）のビショップのマリガン。レート1840以上の兎型の公開対局から、
+    /// 相手クラスごとに半分以上残していた札を選んだ（2026-12-22、483局）。コスト4以上のラピッドハットやリテュエルも残す。
+    /// </summary>
+    public static readonly IReadOnlyDictionary<int, IReadOnlyDictionary<int, int>> BishopMulliganByClass = new Dictionary<int, IReadOnlyDictionary<int, int>>
+    {
+        [1] = new Dictionary<int, int> { [10062210] = 2, [10861110] = 2, [10864120] = 2, [10962120] = 2, [11001110] = 1, [11002110] = 2, [11063310] = 1, [11064110] = 1 }, // エルフ
+        [2] = new Dictionary<int, int> { [10062210] = 2, [10861110] = 2, [10864120] = 2, [10962120] = 2, [11001110] = 1, [11002110] = 2, [11064110] = 2 }, // ロイヤル
+        [3] = new Dictionary<int, int> { [10062210] = 1, [10861110] = 2, [10863110] = 1, [10864120] = 2, [10962120] = 2, [11001110] = 1, [11002110] = 2, [11062110] = 1, [11064110] = 2 }, // ウィッチ
+        [4] = new Dictionary<int, int> { [10062210] = 2, [10861110] = 2, [10864120] = 2, [10962120] = 2, [11001110] = 1, [11002110] = 2, [11062110] = 1, [11064110] = 2 }, // ドラゴン
+        [5] = new Dictionary<int, int> { [10062210] = 2, [10861110] = 2, [10864120] = 2, [10962120] = 2, [11001110] = 1, [11002110] = 2, [11062110] = 1, [11064110] = 1 }, // ナイトメア
+        [6] = new Dictionary<int, int> { [10062210] = 2, [10861110] = 2, [10864120] = 2, [10962120] = 2, [11001110] = 1, [11002110] = 2, [11062110] = 1, [11064110] = 2 }, // ビショップ
+        [7] = new Dictionary<int, int> { [10062210] = 1, [10861110] = 2, [10864120] = 2, [10962120] = 2, [11001110] = 1, [11002110] = 2, [11061110] = 1, [11062110] = 1, [11064110] = 2 }, // ネメシス
+    };
+
     /// <summary>デッキの札から、クラス番号（カード番号の4桁目。0 はニュートラル）を決める。分からなければ 0。</summary>
     public static int ClassOf(IEnumerable<int> cardIds) =>
         cardIds.Select(id => id / 10000 % 10).Where(c => c != 0).GroupBy(c => c).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
@@ -90,9 +128,17 @@ public static class Decks
     public static IReadOnlyDictionary<int, int>? MulliganByName(string name) => name.ToLowerInvariant() switch
     {
         "nightmare" => NightmareMulligan,
+        "bishop" => BishopMulligan,
         "cost" => null,
-        _ => throw new ArgumentException($"--mulligan は nightmare / cost のどれかです（{name}）"),
+        _ => throw new ArgumentException($"--mulligan は nightmare / bishop / cost のどれかです（{name}）"),
     };
+
+    /// <summary>基本の表に、相手クラス別の表があればそれを返す。なければ基本の表のまま。</summary>
+    public static IReadOnlyDictionary<int, int> MulliganFor(IReadOnlyDictionary<int, int> table, int opponentClass)
+    {
+        var byClass = ReferenceEquals(table, NightmareMulligan) ? NightmareMulliganByClass : ReferenceEquals(table, BishopMulligan) ? BishopMulliganByClass : null;
+        return byClass is not null && byClass.TryGetValue(opponentClass, out var t) ? t : table;
+    }
 
     public static List<int> Expand(IReadOnlyDictionary<int, int> deck) =>
         deck.OrderBy(kv => kv.Key).SelectMany(kv => Enumerable.Repeat(kv.Key, kv.Value)).ToList();

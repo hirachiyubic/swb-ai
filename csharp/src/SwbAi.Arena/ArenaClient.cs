@@ -52,6 +52,10 @@ public sealed class ArenaClient
     public Task<CreateAgentResponse> CreateAgentAsync(CreateAgentRequest req, CancellationToken ct = default) =>
         SendAsync<CreateAgentResponse>(HttpMethod.Post, "/api/agent/user-key", req, withAgentIndex: false, ct);
 
+    /// <summary>エージェントの名前と使うデッキを変える。待機中・対局中は 409。</summary>
+    public Task<AgentSummary> UpdateAgentAsync(int agentIndex, CreateAgentRequest req, CancellationToken ct = default) =>
+        SendAsync<AgentSummary>(HttpMethod.Put, $"/api/agent/user-key/{agentIndex}", req, withAgentIndex: false, ct);
+
     // ---------- 対局（個別キー、または共通キー＋X-Agent-Index） ----------
 
     public Task<JoinGameResponse> JoinGameAsync(bool newGame, string? roomKey, CancellationToken ct = default)

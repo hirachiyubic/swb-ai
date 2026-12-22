@@ -71,6 +71,22 @@ IBot MakePolicy()
     return new ArenaPolicyBot(new PolicyModel(path), cards, log);
 }
 
+// --deck の40枚を登録する（同じ40枚があればそれを使う）
+async Task<SavedDeck> RegisterDeck(ArenaClient client)
+{
+    string deckName = opts.Get("deck", "nightmare");
+    var deckIds = Decks.Expand(Decks.ByName(deckName));
+    var decks = await client.ListDecksAsync(cts.Token);
+    var deck = decks.FirstOrDefault(d => d.CardIds.OrderBy(x => x).SequenceEqual(deckIds));
+    if (deck is null)
+    {
+        deck = await client.SaveDeckAsync(new SaveDeckRequest { Name = opts.Get("deck-name", $"{char.ToUpperInvariant(deckName[0])}{deckName[1..]}-40"), CardIds = deckIds }, cts.Token);
+        Console.WriteLine($"デッキを登録しました: {deck.Name} ({deck.CardClass}) id={deck.Id}");
+    }
+    else Console.WriteLine($"登録済みのデッキを使います: {deck.Name} id={deck.Id}");
+    return deck;
+}
+
 ArenaClient UserClientFor(int? agentIndex) =>
     new(new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) }, UserKey(), agentIndex);
 
@@ -95,22 +111,25 @@ try
         case "setup":
         {
             var client = UserClient();
-            string deckName = opts.Get("deck", "nightmare");
-            var deckIds = Decks.Expand(Decks.ByName(deckName));
-            var decks = await client.ListDecksAsync(cts.Token);
-            var deck = decks.FirstOrDefault(d => d.CardIds.OrderBy(x => x).SequenceEqual(deckIds));
-            if (deck is null)
-            {
-                deck = await client.SaveDeckAsync(new SaveDeckRequest { Name = opts.Get("deck-name", $"{char.ToUpperInvariant(deckName[0])}{deckName[1..]}-40"), CardIds = deckIds }, cts.Token);
-                Console.WriteLine($"デッキを登録しました: {deck.Name} ({deck.CardClass}) id={deck.Id}");
-            }
-            else Console.WriteLine($"登録済みのデッキを使います: {deck.Name} id={deck.Id}");
+            var deck = await RegisterDeck(client);
 
             string name = opts.Get("agent-name", "swbai-rule-v1");
             var created = await client.CreateAgentAsync(new CreateAgentRequest { Name = name, SavedDeckId = deck.Id }, cts.Token);
             Console.WriteLine($"エージェントを作成しました: {created.Agent.Name} agentIndex={created.Agent.AgentIndex}");
             Console.WriteLine("個別キー（SVA_API_KEY に設定し、リポジトリには入れないでください）:");
             Console.WriteLine(created.ApiKey);
+            return 0;
+        }
+
+        case "set-deck":
+        {
+            // 既にあるエージェントのデッキを入れ替える（レートと戦績はそのまま）
+            int index = opts.Int("agent-index") ?? throw new ArgumentException("--agent-index にエージェント番号（swbai agents で確認）を入れてください");
+            var client = UserClient();
+            var agent = (await client.ListAgentsAsync(cts.Token)).FirstOrDefault(a => a.AgentIndex == index) ?? throw new ArgumentException($"エージェント {index} がありません");
+            var deck = await RegisterDeck(client);
+            await client.UpdateAgentAsync(index, new CreateAgentRequest { Name = agent.Name, SavedDeckId = deck.Id }, cts.Token);
+            Console.WriteLine($"#{index} {agent.Name} のデッキを {deck.Name} に変えました");
             return 0;
         }
 
@@ -181,14 +200,15 @@ try
         default:
             Console.WriteLine("""
                 swbai <command> [options]
-                  setup  [--deck nightmare|royal|bishop|nemesis] [--deck-name N] [--agent-name N]
+                  setup  [--deck nightmare|royal|bishop|bishop-ex|nemesis] [--deck-name N] [--agent-name N]
                                                             40枚のデッキを登録してエージェントを作る（SVA_USER_KEY）
+                  set-deck --agent-index N --deck bishop-ex  既にあるエージェントのデッキを入れ替える（SVA_USER_KEY）
                   agents                                    自分のエージェント一覧（SVA_USER_KEY）
                   play   [--games N] [--room KEY] [--bot rule|random|policy|teacher] [--model bc_policy.onnx]
                          [--worlds 2 --beam 8 --weights hand_power=0.15,...]   teacher の強さと評価の重み
                          [--value-model ppo_policy.onnx --value-alpha 1]       teacher の盤面評価をモデルの勝ち負け予測に
                          [--opp-value-model allclass.onnx]                     相手視点の局面だけ別のモデルで採点
-                         [--mulligan nightmare]                                デッキ専用のマリガン（省略でコスト3以下を残す）
+                         [--mulligan nightmare|bishop]                         デッキ専用のマリガン（省略でコスト3以下を残す）
                          [--prior-model arena_bc.onnx --prior-weight 0.03]     上位の手をまねた方策を探索の評価に足す
                          [--opp-value-class 6]                                 相手がそのクラス番号のときだけ（6 はビショップ）
                          [--search compact=0,node_cap=40000]                    teacher の探索の作り（compact=0 で局面を丸ごと持つ元の探索）
