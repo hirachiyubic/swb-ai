@@ -130,4 +130,25 @@ public class DeckTests
         if (cards.Count == 0) return;
         Assert.All(deck.Keys, id => Assert.NotNull(cards.Get(id)));
     }
+
+    [Fact]
+    public void Mulligan_KeepsListedCardsUpToTheirLimit()
+    {
+        var bot = new RuleBot(CardDb.LoadDefault()) { MulliganKeep = Decks.NightmareMulligan };
+        // 大佐（6）は残し、中尉（2）は1枚だけ、ラズ（2）は表にないので戻す
+        var hand = new[] { new HandCard(0, 10952110, 6), new HandCard(1, 10951120, 2), new HandCard(2, 10951120, 2), new HandCard(3, 10751120, 2) };
+        Assert.Equal([2, 3], bot.MulliganReturns(hand).Order());
+        // 表がなければ従来どおりコスト3以下を残す
+        Assert.Equal([0], new RuleBot(CardDb.LoadDefault()).MulliganReturns(hand).Order());
+    }
+
+    [Fact]
+    public void Decks_ClassIsReadFromCardIds()
+    {
+        Assert.Equal(5, Decks.ClassOf(Decks.Expand(Decks.Nightmare)));
+        Assert.Equal(6, Decks.ClassOf(Decks.Expand(Decks.Bishop)));
+        // どのクラスの表も、ナイトメアの40枚にある札だけを、入っている枚数まで
+        Assert.All(Decks.NightmareMulliganByClass.Values, t => Assert.All(t, kv => Assert.InRange(kv.Value, 1, Decks.Nightmare[kv.Key])));
+        Assert.Equal(7, Decks.NightmareMulliganByClass.Count);
+    }
 }

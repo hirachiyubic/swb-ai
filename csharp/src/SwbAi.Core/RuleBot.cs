@@ -32,10 +32,28 @@ public sealed class RuleBot(CardDb cards) : IBot
 
     // ---------- マリガン ----------
 
-    /// <summary>コスト MulliganKeepMaxCost 以下を残し、それより重いカードを返す。最も近い候補を選ぶ。</summary>
+    /// <summary>マリガンで残す札（カード番号 → 残す最大枚数）。null なら従来のコスト基準。</summary>
+    public IReadOnlyDictionary<int, int>? MulliganKeep { get; set; }
+
+    /// <summary>マリガンで戻す札の位置。MulliganKeep があればその表に従い、なければコスト MulliganKeepMaxCost より重い札。</summary>
+    public HashSet<int> MulliganReturns(IEnumerable<HandCard> hand)
+    {
+        if (MulliganKeep is not { } keep) return hand.Where(h => h.Cost > MulliganKeepMaxCost).Select(h => h.Slot).ToHashSet();
+        var kept = new Dictionary<int, int>();
+        var back = new HashSet<int>();
+        foreach (var h in hand.OrderBy(h => h.Slot))
+        {
+            int n = kept.GetValueOrDefault(h.CardId);
+            if (n < keep.GetValueOrDefault(h.CardId)) kept[h.CardId] = n + 1;
+            else back.Add(h.Slot);
+        }
+        return back;
+    }
+
+    /// <summary>MulliganReturns の札を戻す手に、最も近い候補を選ぶ。</summary>
     private int Mulligan(GameView v, IReadOnlyList<Candidate> c)
     {
-        var want = v.Hand.Where(h => h.Cost > MulliganKeepMaxCost).Select(h => h.Slot).ToHashSet();
+        var want = MulliganReturns(v.Hand);
         int best = 0, bestDist = int.MaxValue;
         for (int i = 0; i < c.Count; i++)
         {

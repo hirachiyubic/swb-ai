@@ -15,6 +15,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     private readonly CardDb _cards;
     private readonly SwbNative.Teacher _teacher;
     private readonly RuleBot _fallback;
+    private readonly IReadOnlyDictionary<int, int>? _mulliganKeep;
     private PolicyModel? _oppValueModel;
     private int? _oppValueClass;
     private bool _oppValueOn;
@@ -27,7 +28,8 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
 
     public ArenaTeacherBot(CardDb cards, int worlds = 2, int beam = 8, ulong seed = 0, Action<string>? log = null,
         IReadOnlyDictionary<string, float>? weights = null, PolicyModel? valueModel = null, float valueAlpha = 1f, int? worldChunk = null,
-        IReadOnlyDictionary<string, float>? search = null, PolicyModel? oppValueModel = null, int? oppValueClass = null)
+        IReadOnlyDictionary<string, float>? search = null, PolicyModel? oppValueModel = null, int? oppValueClass = null,
+        IReadOnlyDictionary<int, int>? mulliganKeep = null)
     {
         _cards = cards;
         _teacher = new SwbNative.Teacher(worlds, beam, seed);
@@ -44,7 +46,8 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             _oppValueClass = oppValueClass;
             if (oppValueClass is null) _teacher.SetOpponentValueModel(oppValueModel);
         }
-        _fallback = new RuleBot(cards);
+        _mulliganKeep = mulliganKeep;
+        _fallback = new RuleBot(cards) { MulliganKeep = mulliganKeep };
         _log = log ?? (_ => { });
         Name = $"teacher:{worlds}:{beam}" + (valueModel is null ? "" : $":value{valueAlpha}");
     }
@@ -89,6 +92,14 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
                     _log($"  探索に失敗（{(opt.History ? "履歴あり" : "履歴なし")}）: {e.Message}");
                 }
             }
+        }
+        if (_mulliganKeep is not null)
+        {
+            // 相手のデッキは対局の初めから公開されているので、相手クラス別の表があればそちらを使う
+            var opp = state.YourSeat == 0 ? state.Battle.Second : state.Battle.First;
+            int cls = Decks.ClassOf(opp.InitialDeck.Select(c => c.CardId));
+            _fallback.MulliganKeep = ReferenceEquals(_mulliganKeep, Decks.NightmareMulligan) && Decks.NightmareMulliganByClass.TryGetValue(cls, out var t) ? t : _mulliganKeep;
+            if (pool.Any(c => c.Candidate.Kind == ActKind.Mulligan)) _log($"  マリガン: 相手クラス {cls}");
         }
         FallbackMoves++;
         PlannedChoices = null;

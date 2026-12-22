@@ -409,6 +409,8 @@ pub struct TeacherHandle {
     lethal_stats: LethalStats,
     /// 顔を詰める方針の加点（aggro.rs）。どちらも 0 なら何もしない。
     aggro: AggroCfg,
+    /// マリガンで残す札（カード番号 → 残す最大枚数）。空なら従来のコスト基準。
+    mulligan: HashMap<i64, usize>,
 }
 
 /// 探索 Bot を作る（Python の swb_core.Teacher(worlds, beam, seed) と同じ既定値）。`swb_teacher_free` で解放。
@@ -469,6 +471,7 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             lethal: LethalCfg::default(),
             lethal_stats: LethalStats::default(),
             aggro: AggroCfg::default(),
+            mulligan: HashMap::new(),
         })))
     })
 }
@@ -533,14 +536,15 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
                 t.lines.invalidate();
                 return Ok(0);
             }
-            "face" | "setup" => {
+            "face" | "setup" | "ep_hold" | "sep_hold" => {
                 if !(0.0..=1.0).contains(&value) {
                     return Err(format!("{name} is out of range"));
                 }
-                if name == "face" {
-                    t.aggro.face = value;
-                } else {
-                    t.aggro.setup = value;
+                match name {
+                    "face" => t.aggro.face = value,
+                    "setup" => t.aggro.setup = value,
+                    "ep_hold" => t.aggro.ep_hold = value,
+                    _ => t.aggro.sep_hold = value,
                 }
                 t.lines.invalidate();
                 return Ok(0);
@@ -619,6 +623,46 @@ pub unsafe extern "C" fn swb_teacher_set_value_fn(t: *mut TeacherHandle, f: Opti
         t.lines.invalidate();
         Ok(0)
     })
+}
+
+/// マリガンで残す札を決める。ids[i] を counts[i] 枚まで残し、ほかは全部戻す。n が 0 なら従来のコスト基準（3 以下を残す）。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_mulligan(t: *mut TeacherHandle, ids: *const i64, counts: *const i32, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        t.mulligan.clear();
+        if n > 0 {
+            if ids.is_null() || counts.is_null() {
+                return Err("null mulligan table".into());
+            }
+            for i in 0..n as usize {
+                t.mulligan.insert(*ids.add(i), (*counts.add(i)).max(0) as usize);
+            }
+        }
+        Ok(0)
+    })
+}
+
+/// 残す札の表に従ったマリガンの手。表が空か、マリガンの手番でなければ None。
+fn mulligan_by_table(env: &mut Env, table: &HashMap<i64, usize>) -> Option<usize> {
+    if table.is_empty() || env.core.state.phase() != swb_core::state::Phase::Mulligan {
+        return None;
+    }
+    let hand = &env.core.state.players[env.decision_player() as usize].hand;
+    let n = env.core.cfg.starting_hand.min(hand.len());
+    let mut kept: HashMap<i64, usize> = HashMap::new();
+    let mut mask = 0usize;
+    for (i, c) in hand.iter().take(n).enumerate() {
+        let id = c.definition.card_id;
+        let k = kept.entry(id).or_insert(0);
+        if *k < table.get(&id).copied().unwrap_or(0) {
+            *k += 1;
+        } else {
+            mask |= 1 << i;
+        }
+    }
+    let a = swb_core::env::CHOICE_OFFSET + mask;
+    env.action_mask().is_ok_and(|m| m.get(a).copied().unwrap_or(false)).then_some(a)
 }
 
 /// 相手視点の観測（相手が次に手を選ぶ局面）だけを別のコールバックで採点する。`swb_teacher_set_value_fn` の後に呼ぶ。
@@ -730,6 +774,10 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
                 t.memory.visit(env);
                 return Ok(i32::from(a));
             }
+        }
+        if let Some(a) = mulligan_by_table(env, &t.mulligan) {
+            t.memory.visit(env);
+            return Ok(a as i32);
         }
         let seed = t.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ t.calls.wrapping_add(1);
         // リーサル計算：全世界で勝てる手順があれば、本体の探索をせずにその手順を打つ

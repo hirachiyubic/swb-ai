@@ -51,6 +51,49 @@ public static class Decks
         _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop のどれかです（{name}）"),
     };
 
+    /// <summary>
+    /// ナイトメア40枚のマリガンで残す札（cardId: 残す最大枚数）。同じ40枚で SV AiRENA のレート2111の Nightmare-Champ が
+    /// 実際に残した割合（2026-12-22、189局）から、半分以上残していた札を選んだ。ほかは全部戻す。
+    /// </summary>
+    public static readonly IReadOnlyDictionary<int, int> NightmareMulligan = new Dictionary<int, int>
+    {
+        [10952110] = 3, // 淵底の大佐（2コストのアミュレットとして使える）
+        [10752110] = 1, // タイトロープキャット
+        [10052110] = 2, // 魅惑のサキュバス・リリム
+        [11002110] = 1, // 信心の天使・デュナメス
+        [10651120] = 1, // ゴーストエスケーパー
+        [11054120] = 2, // ドゥームズチェンジ・グレモリー
+        [10951120] = 1, // 幽冥の中尉
+        [10754110] = 1, // 傍死のアナテマ・徒姫
+        [10954110] = 1, // イステンデッドVSマルチルゲート
+    };
+
+    /// <summary>
+    /// 相手クラス別（1 エルフ〜7 ネメシス）のナイトメアのマリガン。ほぼ同じ40枚でレート1900以上の7体の公開対局から、
+    /// 相手クラスごとに半分以上残していた札を選んだ（2026-12-22）。エルフ相手はグレモリーや徒姫を戻す、など相手で大きく変わる。
+    /// </summary>
+    public static readonly IReadOnlyDictionary<int, IReadOnlyDictionary<int, int>> NightmareMulliganByClass = new Dictionary<int, IReadOnlyDictionary<int, int>>
+    {
+        [1] = new Dictionary<int, int> { [10052110] = 1, [10651120] = 1, [10752110] = 1, [10753310] = 1, [10951120] = 1, [10952110] = 1, [11002110] = 1 }, // エルフ
+        [2] = new Dictionary<int, int> { [10052110] = 1, [10651120] = 1, [10751120] = 1, [10752110] = 1, [10754110] = 1, [10951120] = 1, [10952110] = 2, [11002110] = 1, [11054120] = 2 }, // ロイヤル
+        [3] = new Dictionary<int, int> { [10052110] = 1, [10651120] = 1, [10751120] = 1, [10752110] = 1, [10753310] = 2, [10754110] = 1, [10951120] = 1, [10952110] = 2, [11002110] = 1, [11054120] = 2 }, // ウィッチ
+        [4] = new Dictionary<int, int> { [10052110] = 1, [10651120] = 1, [10752110] = 1, [10753310] = 1, [10754110] = 1, [10951120] = 1, [10952110] = 2, [11002110] = 1, [11054120] = 2 }, // ドラゴン
+        [5] = new Dictionary<int, int> { [10052110] = 1, [10651120] = 1, [10751120] = 1, [10752110] = 1, [10754110] = 1, [10951120] = 1, [10952110] = 2, [11002110] = 1, [11054120] = 1 }, // ナイトメア
+        [6] = new Dictionary<int, int> { [10052110] = 2, [10651120] = 1, [10751120] = 1, [10752110] = 1, [10753310] = 1, [10854120] = 1, [10951120] = 1, [10952110] = 1, [11002110] = 1, [11054120] = 2 }, // ビショップ
+        [7] = new Dictionary<int, int> { [10052110] = 1, [10651120] = 1, [10752110] = 1, [10753310] = 1, [10754110] = 1, [10951120] = 1, [10952110] = 1, [10954110] = 1, [11002110] = 1, [11054120] = 2 }, // ネメシス
+    };
+
+    /// <summary>デッキの札から、クラス番号（カード番号の4桁目。0 はニュートラル）を決める。分からなければ 0。</summary>
+    public static int ClassOf(IEnumerable<int> cardIds) =>
+        cardIds.Select(id => id / 10000 % 10).Where(c => c != 0).GroupBy(c => c).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
+
+    public static IReadOnlyDictionary<int, int>? MulliganByName(string name) => name.ToLowerInvariant() switch
+    {
+        "nightmare" => NightmareMulligan,
+        "cost" => null,
+        _ => throw new ArgumentException($"--mulligan は nightmare / cost のどれかです（{name}）"),
+    };
+
     public static List<int> Expand(IReadOnlyDictionary<int, int> deck) =>
         deck.OrderBy(kv => kv.Key).SelectMany(kv => Enumerable.Repeat(kv.Key, kv.Value)).ToList();
 }

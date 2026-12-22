@@ -20,11 +20,15 @@ use swb_core::kw::Rt;
 pub struct AggroCfg {
     pub face: f32,
     pub setup: f32,
+    /// 残している進化ポイント 1 つあたりの加点（使い急ぎを抑える）。
+    pub ep_hold: f32,
+    /// 残している超進化ポイント 1 つあたりの加点。
+    pub sep_hold: f32,
 }
 
 impl AggroCfg {
     pub fn active(&self) -> bool {
-        self.face != 0.0 || self.setup != 0.0
+        self.face != 0.0 || self.setup != 0.0 || self.ep_hold != 0.0 || self.sep_hold != 0.0
     }
 }
 
@@ -92,7 +96,7 @@ pub fn bonus(e: &Engine, root: i64, cfg: &AggroCfg) -> f32 {
     if theirs.health <= 0 || mine.health <= 0 {
         return 0.0;
     }
-    let mut v = 0.0;
+    let mut v = cfg.ep_hold * mine.evolution_points as f32 + cfg.sep_hold * mine.super_evolution_points as f32;
     if cfg.face != 0.0 {
         let max = theirs.max_health.max(1) as f32;
         v += cfg.face * ((max - theirs.health as f32) / max).clamp(0.0, 1.0);
