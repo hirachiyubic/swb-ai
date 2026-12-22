@@ -542,7 +542,7 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
                 t.lines.invalidate();
                 return Ok(0);
             }
-            "face" | "setup" | "ep_hold" | "sep_hold" => {
+            "face" | "setup" | "ep_hold" | "sep_hold" | "xpp_hold" => {
                 if !(0.0..=1.0).contains(&value) {
                     return Err(format!("{name} is out of range"));
                 }
@@ -550,6 +550,7 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
                     "face" => t.aggro.face = value,
                     "setup" => t.aggro.setup = value,
                     "ep_hold" => t.aggro.ep_hold = value,
+                    "xpp_hold" => t.aggro.xpp_hold = value,
                     _ => t.aggro.sep_hold = value,
                 }
                 t.lines.invalidate();
@@ -855,8 +856,13 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
             Some(n) => n,
             None => &t.ev,
         };
-        let aggro = aggro::Aggro { inner: base, cfg: t.aggro, root: env.decision_player() };
-        let ev: &dyn Evaluator = if t.aggro.active() { &aggro } else { base };
+        let mut acfg = t.aggro;
+        // 葉では次の自分のターンが始まっていることがあるので、温存するかどうかは探索を始めた局面のターンで決める
+        if env.core.state.players[env.decision_player() as usize].turns_started > 3 {
+            acfg.xpp_hold = 0.0;
+        }
+        let aggro = aggro::Aggro { inner: base, cfg: acfg, root: env.decision_player() };
+        let ev: &dyn Evaluator = if acfg.active() { &aggro } else { base };
         let out = if t.compact {
             t.last = CompactStats::default();
             analyze_compact(env, &t.cfg, &t.belief, ev, seed, &visited, &mut t.last, t.deeper)

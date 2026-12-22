@@ -68,7 +68,7 @@ def work(paths):
                 except Exception as e: st[repr(e)[:70]]+=1
     sp.p.kill(); sp.p.wait(); return out,st
 if __name__=='__main__':
-    fs=[f for f in sorted(glob.glob('/home/user/loop/pub/*.gz'))]; random.Random(5).shuffle(fs); fs=fs[:int(sys.argv[1])]
+    fs=[f for f in sorted(glob.glob('/home/user/loop/pub/*.gz')) if os.path.getmtime(f)>float(os.environ.get('SINCE','0'))]; random.Random(5).shuffle(fs); fs=fs[:int(sys.argv[1])]
     with mp.Pool(3) as P: res=P.map(work,[fs[i:i+8] for i in range(0,len(fs),8)],chunksize=1)
     S=collections.Counter(); O=[]
     for o,s in res: O+=o; S+=s

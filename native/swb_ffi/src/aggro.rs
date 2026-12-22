@@ -24,11 +24,13 @@ pub struct AggroCfg {
     pub ep_hold: f32,
     /// 残している超進化ポイント 1 つあたりの加点。
     pub sep_hold: f32,
+    /// 後攻の 1〜3 ターン目に、エクストラPPをまだ使っていないときの加点（4〜5 ターン目まで残しやすくする）。
+    pub xpp_hold: f32,
 }
 
 impl AggroCfg {
     pub fn active(&self) -> bool {
-        self.face != 0.0 || self.setup != 0.0 || self.ep_hold != 0.0 || self.sep_hold != 0.0
+        self.face != 0.0 || self.setup != 0.0 || self.ep_hold != 0.0 || self.sep_hold != 0.0 || self.xpp_hold != 0.0
     }
 }
 
@@ -97,6 +99,9 @@ pub fn bonus(e: &Engine, root: i64, cfg: &AggroCfg) -> f32 {
         return 0.0;
     }
     let mut v = cfg.ep_hold * mine.evolution_points as f32 + cfg.sep_hold * mine.super_evolution_points as f32;
+    if cfg.xpp_hold != 0.0 && root != e.state.first_player() && mine.extra_pp_uses == 0 {
+        v += cfg.xpp_hold;
+    }
     if cfg.face != 0.0 {
         let max = theirs.max_health.max(1) as f32;
         v += cfg.face * ((max - theirs.health as f32) / max).clamp(0.0, 1.0);
