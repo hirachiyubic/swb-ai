@@ -9,6 +9,8 @@ APIキーなしで読める公開対局（2,222件）を使った、マリガン
 | `frame2state.py`, `hist.py`, `replay2data.py` | 観戦データを AiRENA 形式の state に戻す |
 | `cls.py` | 相手クラス別のマリガン表（`Decks.NightmareMulliganByClass` の元） |
 | `mk.py`, `ag.py` | レート1930以上の判断を集め、自分の設定との一致率を測る |
+| `crest.py` | クレストの表示名と swb-core の紋章の対応表（`data/crests.json`）を作る |
+| `policy_data.py`, `bc.py`, `qd.py`, `qs.py` | 上位の手をまねる方策の学習と、探索に混ぜる重みの確認 |
 | `vd.py`, `vt.py`, `ft.py` | 局面と勝敗のデータを作り、価値モデルを評価・追加学習（対局単位で2割を検証用に分ける） |
 
 ## 追加学習の結果（2026-12-22、元は ppo_focus_u88114）

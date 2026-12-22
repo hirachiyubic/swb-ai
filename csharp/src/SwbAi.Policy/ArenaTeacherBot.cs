@@ -29,7 +29,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     public ArenaTeacherBot(CardDb cards, int worlds = 2, int beam = 8, ulong seed = 0, Action<string>? log = null,
         IReadOnlyDictionary<string, float>? weights = null, PolicyModel? valueModel = null, float valueAlpha = 1f, int? worldChunk = null,
         IReadOnlyDictionary<string, float>? search = null, PolicyModel? oppValueModel = null, int? oppValueClass = null,
-        IReadOnlyDictionary<int, int>? mulliganKeep = null)
+        IReadOnlyDictionary<int, int>? mulliganKeep = null, PolicyModel? priorModel = null, float priorWeight = 0.03f)
     {
         _cards = cards;
         _teacher = new SwbNative.Teacher(worlds, beam, seed);
@@ -46,10 +46,12 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             _oppValueClass = oppValueClass;
             if (oppValueClass is null) _teacher.SetOpponentValueModel(oppValueModel);
         }
+        // 上位の手をまねた方策の対数確率を、探索の評価値に足す
+        if (priorModel is not null) _teacher.SetPriorModel(priorModel, priorWeight);
         _mulliganKeep = mulliganKeep;
         _fallback = new RuleBot(cards) { MulliganKeep = mulliganKeep };
         _log = log ?? (_ => { });
-        Name = $"teacher:{worlds}:{beam}" + (valueModel is null ? "" : $":value{valueAlpha}");
+        Name = $"teacher:{worlds}:{beam}" + (valueModel is null ? "" : $":value{valueAlpha}") + (priorModel is null ? "" : $":prior{priorWeight}");
     }
 
     public string Name { get; }
@@ -72,7 +74,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         PlannedChoices = null;
         if (view.Phase == Phase.Main && pool.All(c => c.Candidate.Kind != ActKind.Mulligan))
         {
-            foreach (var opt in new[] { new LiveSpecBuilder.Options(), new LiveSpecBuilder.Options(false, false, false) })
+            foreach (var opt in new[] { new LiveSpecBuilder.Options(), new LiveSpecBuilder.Options(PublicHand: false), new LiveSpecBuilder.Options(Crests: false, PublicHand: false), new LiveSpecBuilder.Options(false, false, false, false, false) })
             {
                 try
                 {
@@ -89,7 +91,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
                 }
                 catch (SwbNativeException e)
                 {
-                    _log($"  探索に失敗（{(opt.History ? "履歴あり" : "履歴なし")}）: {e.Message}");
+                    _log($"  探索に失敗（{(opt.History ? "履歴あり" : "履歴なし")}・{(opt.Crests ? "紋章あり" : "紋章なし")}）: {e.Message}");
                 }
             }
         }

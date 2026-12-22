@@ -38,7 +38,9 @@ IBot MakeTeacher()
         ParseWeights(opts.GetOrNull("search")),
         opts.GetOrNull("opp-value-model") is { } ovm ? new PolicyModel(ovm) : null,
         opts.Int("opp-value-class"),
-        opts.GetOrNull("mulligan") is { } mk ? Decks.MulliganByName(mk) : null);
+        opts.GetOrNull("mulligan") is { } mk ? Decks.MulliganByName(mk) : null,
+        opts.GetOrNull("prior-model") is { } pm ? new PolicyModel(pm) : null,
+        float.Parse(opts.Get("prior-weight", "0.03"), System.Globalization.CultureInfo.InvariantCulture));
 }
 
 // --weights hand_power=0.15,hand_card=1.3（none で swb-core の既定値、省略で調整済みの値）
@@ -187,6 +189,7 @@ try
                          [--value-model ppo_policy.onnx --value-alpha 1]       teacher の盤面評価をモデルの勝ち負け予測に
                          [--opp-value-model allclass.onnx]                     相手視点の局面だけ別のモデルで採点
                          [--mulligan nightmare]                                デッキ専用のマリガン（省略でコスト3以下を残す）
+                         [--prior-model arena_bc.onnx --prior-weight 0.03]     上位の手をまねた方策を探索の評価に足す
                          [--opp-value-class 6]                                 相手がそのクラス番号のときだけ（6 はビショップ）
                          [--search compact=0,node_cap=40000]                    teacher の探索の作り（compact=0 で局面を丸ごと持つ元の探索）
                          [--search lethal_nodes=1000000,lethal_worlds=8]        teacher の探索の前にリーサル計算（このターンで倒し切る手順を探す）

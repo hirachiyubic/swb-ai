@@ -187,4 +187,46 @@ public class TeacherTests
             }
         }
     }
+
+    private static SwbNative.NativeAction Act(int action, string type) =>
+        new(action, JsonDocument.Parse($"{{\"type\":\"{type}\"}}").RootElement.Clone());
+
+    [Fact]
+    public void PriorBonus_IsLogProbabilityOverLegalActions()
+    {
+        var l = new float[SwbNative.ActionSize];
+        l[5] = 100; // 合法でない手は無視する
+        l[2] = -50; // 下限で止まる
+        var b = SwbNative.Teacher.PriorBonus([Act(0, "play"), Act(1, "end_turn"), Act(2, "attack")], () => l, 0.1f);
+        Assert.Equal(0.1 * Math.Log(0.5), b[0], 4);
+        Assert.Equal(b[0], b[1]);
+        Assert.Equal(0.1 * SwbNative.Teacher.PriorFloor, b[2], 4);
+        Assert.Equal(0f, b[5]);
+        // 効果の選択の途中では使わない
+        Assert.Empty(SwbNative.Teacher.PriorBonus([Act(0, "choose"), Act(1, "choose")], () => l, 0.1f));
+    }
+
+    [Fact]
+    public void Crests_ReachTheEngine()
+    {
+        try { SwbNative.EnsureLoaded(); }
+        catch (DllNotFoundException) { return; }
+        var s = JsonSerializer.Deserialize<GameStateResponse>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "arena_state_sim.json")), ArenaJson.Options)!;
+        byte[] Obs() { using var env = new SwbNative.Env(LiveSpecBuilder.Build(s, Cards)); return env.Observe().Obs; }
+        var before = Obs();
+        var me = s.YourSeat == 0 ? s.Battle.First : s.Battle.Second;
+        var opp = s.YourSeat == 0 ? s.Battle.Second : s.Battle.First;
+        me.Crests = [new() { Definition = "クレスト：イステンデッドVSマルチルゲート" }, new() { Definition = "クレスト：知らないカード" }];
+        opp.Crests = [new() { Definition = "クレスト：万術の咎人・セフィー", UsedThisTurn = true }, new() { Definition = "クレスト：不毛の証言", Countdown = 2 }, new() { Definition = "信仰：旧き天剣・イドメタ", Faith = 3 }];
+        opp.HandCount = 5;
+        opp.PublicHand = [new() { Card = new() { CardId = 90001210 } }];
+        var after = Obs();
+        Assert.Equal(5, after[22]); // 相手の手札の枚数は変わらない
+        Assert.Equal(0, before[182] | before[183]); // 相手の手札のうち公開された札の1枚目
+        Assert.NotEqual(0, after[182] | after[183]);
+        // V4 観測の 58・59 バイト目が両者の紋章の数、61 が相手の信仰の数、63 がその値
+        Assert.Equal((0, 0), (before[58], before[59]));
+        Assert.Equal((1, 2, 1, 3), (after[58], after[59], after[61], after[63]));
+    }
 }

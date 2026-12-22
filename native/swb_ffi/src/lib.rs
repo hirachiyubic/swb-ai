@@ -411,6 +411,10 @@ pub struct TeacherHandle {
     aggro: AggroCfg,
     /// マリガンで残す札（カード番号 → 残す最大枚数）。空なら従来のコスト基準。
     mulligan: HashMap<i64, usize>,
+    /// 手ごとの加点（行動番号順、swb_teacher_set_prior）。空なら加点しない。
+    prior: Vec<f32>,
+    /// 直近の探索での、手ごとの平均評価値（加点前）。リーサル計算や手順の使い回しで決めたときは空。
+    last_q: Vec<(u16, f32)>,
 }
 
 /// 探索 Bot を作る（Python の swb_core.Teacher(worlds, beam, seed) と同じ既定値）。`swb_teacher_free` で解放。
@@ -472,6 +476,8 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             lethal_stats: LethalStats::default(),
             aggro: AggroCfg::default(),
             mulligan: HashMap::new(),
+            prior: vec![],
+            last_q: vec![],
         })))
     })
 }
@@ -763,12 +769,62 @@ fn analyze_chunked(
     }
 }
 
+/// 評価値に手ごとの加点を足して最大の手を選ぶ（同点は番号の小さい手）。加点がなければ None。
+fn with_prior(q: &[(u16, f32)], prior: &[f32]) -> Option<u16> {
+    if prior.is_empty() {
+        return None;
+    }
+    let mut best: Option<(u16, f32)> = None;
+    for &(a, v) in q {
+        let s = v + prior.get(a as usize).copied().unwrap_or(0.0);
+        if best.map_or(true, |b| s > b.1) {
+            best = Some((a, s));
+        }
+    }
+    best.map(|b| b.0)
+}
+
+/// 次からの探索で、手ごとの評価値に足す加点（行動番号順に n 個）。n が 0 なら外す。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_prior(t: *mut TeacherHandle, bonus: *const f32, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        if n < 0 || n as usize > ACTION_SIZE || (n > 0 && bonus.is_null()) {
+            return Err("bad prior".into());
+        }
+        let v = if n == 0 { vec![] } else { std::slice::from_raw_parts(bonus, n as usize).to_vec() };
+        if v.iter().any(|x| !x.is_finite()) {
+            return Err("prior must be finite".into());
+        }
+        t.prior = v;
+        Ok(0)
+    })
+}
+
+/// 直近の `swb_teacher_act` の、手ごとの平均評価値（加点前）を書く。書いた個数を返す。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_last_q(t: *mut TeacherHandle, actions: *mut i32, values: *mut f32, cap: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_ref().ok_or("null teacher")?;
+        if actions.is_null() || values.is_null() || cap < 0 {
+            return Err("bad buffer".into());
+        }
+        let n = t.last_q.len().min(cap as usize);
+        for (i, &(a, v)) in t.last_q.iter().take(n).enumerate() {
+            *actions.add(i) = i32::from(a);
+            *values.add(i) = v;
+        }
+        Ok(n as i32)
+    })
+}
+
 /// 探索して手を選ぶ。戻り値は行動番号（0..112）、失敗で -1。局面は進めない。
 #[no_mangle]
 pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -> i32 {
     guarded(-1, || {
         let t = t.as_mut().ok_or("null teacher")?;
         let env = env.as_mut().ok_or("null env")?;
+        t.last_q.clear();
         if t.cfg.reuse_lines {
             if let Some(a) = t.lines.take(env) {
                 t.memory.visit(env);
@@ -816,11 +872,14 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
             return Err(e.to_string());
         }
         t.calls = t.calls.wrapping_add(1);
+        t.last_q = out.q.clone();
+        // 倒し切れる手順があるときは加点で手を変えない
+        let action = if out.all_lethal { out.action } else { with_prior(&out.q, &t.prior).unwrap_or(out.action) };
         if t.cfg.reuse_lines {
             let line: &[u16] = if out.all_lethal { &out.line } else { &[] };
-            t.lines.store(env, line, out.action);
+            t.lines.store(env, line, action);
         }
-        Ok(i32::from(out.action))
+        Ok(i32::from(action))
     })
 }
 
