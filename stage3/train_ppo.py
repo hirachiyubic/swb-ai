@@ -186,8 +186,9 @@ def atomic_save(obj, path: Path) -> None:
 class Arena:
     """BatchEnv を包む。各スロットの「自分の席」「過去の自分と戦う枠か」を覚え、終局ごとにデッキと先後を引き直す。"""
 
-    def __init__(self, n: int, threads: int, decks: Decks, past_frac: float, seed: int, rng: random.Random):
-        self.n, self.decks, self.rng = n, decks, rng
+    def __init__(self, n: int, threads: int, decks: Decks, past_frac: float, seed: int, rng: random.Random,
+                 second_frac: float = 0.5):
+        self.n, self.decks, self.rng, self.second_frac = n, decks, rng, second_frac
         self.next_seed = seed * 1_000_003
         self.past = np.zeros(n, bool)
         self.past[: int(round(n * past_frac))] = True
@@ -211,7 +212,7 @@ class Arena:
 
     def _new_pair(self, i: int):
         me, opp = self.decks.me, self.decks.sample()
-        seat = self.rng.randrange(2)
+        seat = int(self.rng.random() < self.second_frac)
         self.my_seat[i], self.opp_class[i] = seat, opp[1]
         return (me[0], me[1], opp[0], opp[1]) if seat == 0 else (opp[0], opp[1], me[0], me[1])
 
@@ -294,6 +295,8 @@ def main() -> None:
     ap.add_argument("--decks", type=Path, default=HERE.parent / "data" / "opponent_decks.json")
     ap.add_argument("--my-deck", default="Nightmare-Champ", help="自分のデッキ（opponent_decks.json の agent 名か nemesis）")
     ap.add_argument("--my-decks", type=Path, help="自分の席に配るデッキの一覧（JSON）。1 局ごとにクラス均等で引く（全クラスを使う学習）。指定すると --my-deck は使わない")
+    ap.add_argument("--my-deck-file", type=Path, help="--my-deck を相手の一覧ではなくこの一覧から探す")
+    ap.add_argument("--my-boost", default="", help="--my-decks のクラスの倍率（クラス均等にしたあとに掛ける）。例 '7:3'")
     ap.add_argument("--deck-weighting", choices=("rating", "uniform"), default="rating")
     ap.add_argument("--deck-temp", type=float, default=200.0, help="レート重みの温度（レート差がこの値で e 倍）")
     ap.add_argument("--learn", choices=("both", "mine"), default="both", help="自己対戦で学習に使う席（both = 両方 / mine = 自分のデッキだけ）")
@@ -314,6 +317,11 @@ def main() -> None:
     ap.add_argument("--ent-anneal", type=int, default=3000)
     ap.add_argument("--max-grad-norm", type=float, default=1.0)
     ap.add_argument("--past-frac", type=float, default=0.2, help="過去の自分と戦う局の割合")
+    ap.add_argument("--fixed-opp", type=Path, help="過去の自分の代わりに、いつもこの方策（.pt）を相手にする（段階9。割合は --past-frac）")
+    ap.add_argument("--second-frac", type=float, default=0.5, help="自分が後攻になる局の割合")
+    ap.add_argument("--opp-value", type=int, default=0, help="1 = 過去の自分・--fixed-opp の手番の局面でも価値だけは学ぶ（探索は相手番の局面も採点するため）")
+    ap.add_argument("--ref", type=Path, help="この方策（.pt）から離れすぎないようにする。--ref-coef と一緒に使う")
+    ap.add_argument("--ref-coef", type=float, default=0.0, help="KL(--ref ‖ 今の方策) の重み")
     ap.add_argument("--snapshot-every", type=int, default=200, help="この更新回数ごとに相手プールへ加える")
     ap.add_argument("--opp-refresh", type=int, default=50, help="この更新回数ごとに過去の自分を引き直す")
     ap.add_argument("--pool-max", type=int, default=50)
@@ -340,7 +348,10 @@ def main() -> None:
     (args.ckpt / "pool").mkdir(exist_ok=True)
     rng = random.Random(args.seed)
     torch.manual_seed(args.seed)
-    decks = Decks(args.decks, args.my_deck, args.deck_weighting, args.deck_temp, rng, args.my_decks)
+    decks = Decks(args.decks, args.my_deck, args.deck_weighting, args.deck_temp, rng, args.my_decks, args.my_deck_file)
+    if args.my_boost:
+        boost = {int(k): float(v) for k, v in (x.split(":") for x in args.my_boost.split(","))}
+        decks.my_weights = [w * boost.get(d[1], 1.0) for w, d in zip(decks.my_weights, decks.my_pool)]
     if args.class_boost:
         print(f"相手デッキのクラスの割合（--class-boost {args.class_boost}）: {apply_class_boost(decks, args.class_boost)}", flush=True)
 
@@ -397,11 +408,14 @@ def main() -> None:
         return sorted((args.ckpt / "pool").glob("u*.pt"))
 
     def pick_past():
+        if args.fixed_opp:
+            return load_net(args.fixed_opp, device).eval(), args.fixed_opp.stem
         f = pfsp.pick(pool_files())
         return load_net(f, device).eval(), f.stem
 
+    ref_net = load_net(args.ref, device).eval() if args.ref and args.ref_coef > 0 else None
     past_net, past_name = pick_past()
-    arena = Arena(args.envs, args.threads, decks, args.past_frac, args.seed + update, rng)
+    arena = Arena(args.envs, args.threads, decks, args.past_frac, args.seed + update, rng, args.second_frac)
     past_slots = torch.from_numpy(arena.past).to(device)
     gen = torch.Generator(device=device).manual_seed(args.seed + update)
     N, T = args.envs, args.horizon
@@ -417,6 +431,7 @@ def main() -> None:
     b_orc = torch.zeros(T, N, sc.ORACLE_V4_SIZE, dtype=torch.uint8, device=device) if plus is not None else None
     b_dp = torch.zeros(T, N, dtype=torch.long, device=device)
     b_learn = torch.zeros(T, N, dtype=torch.bool, device=device)
+    b_vonly = torch.zeros(T, N, dtype=torch.bool, device=device)  # 価値だけ学ぶ局面（--opp-value）
     b_rew = torch.zeros(T, N, device=device)
     b_done = torch.zeros(T, N, device=device)
     stepper = ThreadPoolExecutor(1)
@@ -486,13 +501,14 @@ def main() -> None:
                 if args.learn == "mine":
                     learn &= dp == seat
                 logp = torch.log_softmax(lg, 1).gather(1, a[:, None]).squeeze(1)
-                return {"o": o, "m": m, "a": a, "v": v, "pv": pv, "orc": orc, "dp": dp, "learn": learn, "logp": logp,
+                return {"o": o, "m": m, "a": a, "v": v, "pv": pv, "orc": orc, "dp": dp, "learn": learn, "vonly": opp_turn, "logp": logp,
                         "a_np": a.cpu().numpy(), "acting": arena.dp[lo:hi].astype(np.int64)}
 
             def record(t: int, lo: int, hi: int, r: dict) -> None:
                 b_obs[t, lo:hi], b_mask[t, lo:hi], b_act[t, lo:hi] = r["o"], r["m"], r["a"]
                 b_val[t, lo:hi], b_dp[t, lo:hi], b_learn[t, lo:hi], b_logp[t, lo:hi] = r["v"], r["dp"], r["learn"], r["logp"]
                 b_pval[t, lo:hi] = r["pv"]
+                b_vonly[t, lo:hi] = r["vonly"]
                 if b_orc is not None:
                     b_orc[t, lo:hi] = r["orc"]
 
@@ -557,14 +573,15 @@ def main() -> None:
 
         # ---------------- PPO 更新
         net.train()
-        sel = b_learn.reshape(-1).nonzero().squeeze(1)
+        f_learn = b_learn.reshape(-1)
+        sel = (f_learn | b_vonly.reshape(-1) if args.opp_value else f_learn).nonzero().squeeze(1)
         n_s = len(sel)
         f_obs, f_mask, f_act = b_obs.reshape(-1, OBS), b_mask.reshape(-1, A), b_act.reshape(-1)
         f_logp, f_adv, f_ret, f_val = b_logp.reshape(-1), adv.reshape(-1), ret.reshape(-1), b_val.reshape(-1)
         f_orc = b_orc.reshape(-1, b_orc.shape[-1]) if b_orc is not None else None
         f_upgo = upgo.reshape(-1) if upgo is not None else None
         ent_coef = args.ent_end + (args.ent_start - args.ent_end) * max(0.0, 1.0 - update / max(1, args.ent_anneal))
-        stats = {"pg": 0.0, "vf": 0.0, "ent": 0.0, "kl": 0.0, "clipfrac": 0.0, "vf_oracle": 0.0, "threat": 0.0, "upgo": 0.0}
+        stats = {"pg": 0.0, "vf": 0.0, "ent": 0.0, "kl": 0.0, "clipfrac": 0.0, "vf_oracle": 0.0, "threat": 0.0, "upgo": 0.0, "kl_ref": 0.0}
         n_mb = 0
         for _ in range(args.epochs):
             perm = sel[torch.randperm(n_s, device=device)]
@@ -573,14 +590,19 @@ def main() -> None:
                 if len(idx) < args.minibatch // 4:
                     continue
                 logits, v = net(f_obs[idx].float())
-                lp_all = torch.log_softmax(masked(logits, f_mask[idx]), 1)
-                lp = lp_all.gather(1, f_act[idx][:, None]).squeeze(1)
-                ratio = torch.exp(lp - f_logp[idx])
-                a_mb = f_adv[idx]
+                # 方策の項は自分で選んだ手だけ。--opp-value の局面は下の価値の項にだけ入る
+                pi = f_learn[idx]
+                p_idx = idx[pi]
+                if len(p_idx) < 2:
+                    continue
+                lp_all = torch.log_softmax(masked(logits[pi], f_mask[p_idx]), 1)
+                lp = lp_all.gather(1, f_act[p_idx][:, None]).squeeze(1)
+                ratio = torch.exp(lp - f_logp[p_idx])
+                a_mb = f_adv[p_idx]
                 a_mb = (a_mb - a_mb.mean()) / (a_mb.std() + 1e-8)
                 pg = -torch.min(ratio * a_mb, ratio.clamp(1 - args.clip, 1 + args.clip) * a_mb).mean()
                 if f_upgo is not None:
-                    u_mb = f_upgo[idx]
+                    u_mb = f_upgo[p_idx]
                     u_mb = (u_mb - u_mb.mean()) / (u_mb.std() + 1e-8)
                     pu = -torch.min(ratio * u_mb, ratio.clamp(1 - args.clip, 1 + args.clip) * u_mb).mean()
                     pg = pg + args.upgo * pu
@@ -594,6 +616,12 @@ def main() -> None:
                 p_all = lp_all.exp()
                 ent = -(p_all * lp_all.clamp(min=-30)).sum(1).mean()
                 loss = args.vf_coef * vf + extra
+                if ref_net is not None and not warming:
+                    with torch.no_grad():
+                        ref_lp = torch.log_softmax(masked(ref_net(f_obs[p_idx].float())[0], f_mask[p_idx]), 1)
+                    kl_ref = (ref_lp.exp() * (ref_lp - lp_all).clamp(min=-30, max=30)).sum(1).mean()
+                    loss = loss + args.ref_coef * kl_ref
+                    stats["kl_ref"] += kl_ref.item()
                 if not warming:  # 価値ネットのウォームアップ中は方策を動かさない
                     loss = loss + pg - ent_coef * ent
                 for g in opt.param_groups:

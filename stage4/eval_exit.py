@@ -118,16 +118,19 @@ def main() -> None:
     games = len(res)
     by_class: dict[str, list[int]] = {}
     seat = {0: [0, 0], 1: [0, 0]}
+    by_class_seat: dict[str, list[list[int]]] = {}  # クラス → [席0 の [勝, 局], 席1 の [勝, 局]]
     for di, me, r in res:
         cls = CLASS_NAMES.get(decks.pool[di][1], str(decks.pool[di][1]))
         bc = by_class.setdefault(cls, [0, 0])
         bc[0] += r == 1; bc[1] += 1
         seat[me][0] += r == 1; seat[me][1] += 1
+        cs = by_class_seat.setdefault(cls, [[0, 0], [0, 0]])[me]
+        cs[0] += r == 1; cs[1] += 1
     wr = wins / max(1, games)
     se = (wr * (1 - wr) / max(1, games)) ** 0.5
     out = {"a": args.a, "b": args.b, "games": games, "win_rate": round(wr, 4), "stderr": round(se, 4),
            "seat0": round(seat[0][0] / max(1, seat[0][1]), 4), "seat1": round(seat[1][0] / max(1, seat[1][1]), 4),
-           "by_class": {k: round(v[0] / v[1], 3) for k, v in by_class.items()}, "errors": len(errors),
+           "by_class": {k: round(v[0] / v[1], 3) for k, v in by_class.items()}, "by_class_seat": by_class_seat, "errors": len(errors),
            "swap_decks": bool(args.swap_decks), "search": f"{args.worlds}/{args.beam}", "search_a": f"{wa}/{ba}",
            "think_a_median": round(sorted(think_a)[len(think_a) // 2], 4) if think_a else None,
            "think_a_p99": round(sorted(think_a)[int(len(think_a) * 0.99)], 3) if think_a else None,
