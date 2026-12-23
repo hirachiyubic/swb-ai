@@ -22,7 +22,7 @@ def job(j):
     if B.S is None:
         B.init(); B.L.swb_env_eval.argtypes=[C.c_void_p]*3; B.L.swb_env_eval.restype=C.c_void_p
     try:
-        d=json.load(gzip.open(f,'rt')); x=B.spec(d,us,1)
+        d=json.load(gzip.open(f,'rt')); x=B.spec(d,us,int(os.environ.get('TURN','1')))  # TURN は打ち直しを始める自分のターン
         if not x: return None
         root=B.L.swb_env_open(x[0].encode()); val,_,pr=who.partition('+'); pn,_,w=pr.partition(':'); dk=x[1]
         T=[B.D.Bot(B.L,B.CFG,seed*2+i+1,model('m3' if i==0 else val),.5,B.cls(dk[1-i]),dk[1-i]) for i in (0,1)]; env=B.L.swb_env_sample(T[0].t,root,seed); B.L.swb_env_free(root)
