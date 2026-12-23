@@ -3,11 +3,13 @@
     python -B selfplay/season11/duel11.py --decks decks11.json --mine royal_snow \
         --a rule --a search:4/16:allclass.onnx:0.5 --foe search:4/16:allclass.onnx:0.5 --games 46 [--save out_dir]
 
+探索の設定の最後に `,pass=0.02` を付けると、終える手との差がそれ以内の札は出す。
 Bot の書き方は `rule`（デッキに stage10 の方針があればそれ、なければ標準）か `search:世界数/ビーム幅[,設定=値]:モデル:α`（モデルなしは `-`）。
 decks11.json は {"名前": {"cards": [40枚], "class_id": n}}。mine 以外の全デッキを相手に、先後を入れ替えて順に当てる。
 swb_core（Python）と swb_ffi に同じ種の対局を持たせ、同じ手で同時に進める。--save で各手番の初めの観測と勝敗を残す（価値の学習用）。
 """
 import argparse
+import ctypes as C
 import json
 import os
 import sys
@@ -38,10 +40,27 @@ def make(spec, seed, name, foe_class, foe_cards):
         bot = R.RuleBot(BOOK, PLANS[name]["plan"] if name in PLANS else P.Plan())
         return lambda game, env: bot.act(game), lambda: None
     _, cfg, model, alpha = spec.split(":")
+    cfg, _, margin = cfg.partition(",pass=")
     if model != "-" and model not in MODELS:
         MODELS[model] = D.Model(model, 1)
     bot = D.Bot(LIB, cfg, seed, MODELS.get(model), float(alpha), foe_class, foe_cards)
-    return lambda game, env: bot.act(env), bot.close
+    return (lambda game, env: no_pass(bot, env, float(margin))) if margin else (lambda game, env: bot.act(env)), bot.close
+
+
+def no_pass(bot, env, margin):
+    """終える手を選んだとき、評価の差が margin 以内の札があればそれを出す（C# の ArenaTeacherBot と同じ考え方）。"""
+    a = bot.act(env)
+    LIB.swb_env_eval.restype, LIB.swb_env_eval.argtypes = C.c_void_p, [C.c_void_p, C.c_void_p, C.c_void_p]
+    LIB.swb_teacher_last_q.argtypes = [C.c_void_p, C.POINTER(C.c_int), C.POINTER(C.c_float), C.c_int]
+    p = LIB.swb_env_eval(env, None, None)
+    kind = {x["action"]: x["desc"]["type"] for x in json.loads(C.string_at(p))}
+    LIB.swb_free_string(p)
+    if kind.get(a) != "end_turn":
+        return a
+    ids, q = (C.c_int * 128)(), (C.c_float * 128)()
+    qs = {ids[i]: q[i] for i in range(LIB.swb_teacher_last_q(bot.t, ids, q, 128))}
+    best = max((x for x in qs if kind.get(x) in ("play", "play_special")), key=qs.get, default=None)
+    return best if best is not None and a in qs and qs[a] > -0.95 and qs[best] >= qs[a] - margin else a
 
 
 def match(job):
