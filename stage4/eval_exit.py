@@ -57,7 +57,7 @@ def main() -> None:
         stop_at = float("inf")
     jobs = list(range(args.pairs))
     lock = threading.Lock()
-    res: list[tuple[int, int, int]] = []  # (相手デッキ番号, 自分の席, 結果)
+    res: list[tuple[int, int, int, int]] = []  # (相手デッキ番号, 自分の席, 後攻なら 1, 結果)
     errors = []
     think_a: list[float] = []  # 自分側の 1 手の思考秒
     wa = args.worlds_a or args.worlds
@@ -79,6 +79,7 @@ def main() -> None:
                 pair = [(da[0], da[1]), (db[0], db[1])] if me == 0 else [(db[0], db[1]), (da[0], da[1])]
                 g = sc.Game(pair[0][0], pair[0][1], pair[1][0], pair[1][1], seed)
                 g.reset(seed)
+                second = int(g.decision_player != me)  # 最初に手番が来るのは先攻。席 0 が先攻とは限らない（種で決まる）
                 try:
                     for _ in range(4000):
                         acts = g.legal_actions()
@@ -101,7 +102,7 @@ def main() -> None:
                         errors.append(f"{type(e).__name__}: {e}")
                     continue
                 with lock:
-                    res.append((i % len(decks.pool), me, r))
+                    res.append((i % len(decks.pool), me, second, r))
 
     t0 = time.time()
     ths = [threading.Thread(target=worker, args=(k,), daemon=True) for k in range(args.threads)]
@@ -114,29 +115,32 @@ def main() -> None:
             done = len(res)
         if done and int(time.time() - t0) % 300 < 5:
             print(f"  {done}/{total} 局（{time.time() - t0:.0f} 秒）", flush=True)
-    wins = sum(r == 1 for _, _, r in res)
+    wins = sum(r == 1 for *_, r in res)
     games = len(res)
     by_class: dict[str, list[int]] = {}
     seat = {0: [0, 0], 1: [0, 0]}
-    by_class_seat: dict[str, list[list[int]]] = {}  # クラス → [席0 の [勝, 局], 席1 の [勝, 局]]
-    for di, me, r in res:
+    turn = {0: [0, 0], 1: [0, 0]}  # 0 = 先攻、1 = 後攻
+    by_class_turn: dict[str, list[list[int]]] = {}  # クラス → [先攻の [勝, 局], 後攻の [勝, 局]]
+    for di, me, second, r in res:
         cls = CLASS_NAMES.get(decks.pool[di][1], str(decks.pool[di][1]))
         bc = by_class.setdefault(cls, [0, 0])
         bc[0] += r == 1; bc[1] += 1
         seat[me][0] += r == 1; seat[me][1] += 1
-        cs = by_class_seat.setdefault(cls, [[0, 0], [0, 0]])[me]
+        cs = by_class_turn.setdefault(cls, [[0, 0], [0, 0]])[second]
         cs[0] += r == 1; cs[1] += 1
+        turn[second][0] += r == 1; turn[second][1] += 1
     wr = wins / max(1, games)
     se = (wr * (1 - wr) / max(1, games)) ** 0.5
     out = {"a": args.a, "b": args.b, "games": games, "win_rate": round(wr, 4), "stderr": round(se, 4),
            "seat0": round(seat[0][0] / max(1, seat[0][1]), 4), "seat1": round(seat[1][0] / max(1, seat[1][1]), 4),
-           "by_class": {k: round(v[0] / v[1], 3) for k, v in by_class.items()}, "by_class_seat": by_class_seat, "errors": len(errors),
+           "by_class": {k: round(v[0] / v[1], 3) for k, v in by_class.items()}, "by_class_turn": by_class_turn,
+           "first": round(turn[0][0] / max(1, turn[0][1]), 4), "second": round(turn[1][0] / max(1, turn[1][1]), 4), "errors": len(errors),
            "swap_decks": bool(args.swap_decks), "search": f"{args.worlds}/{args.beam}", "search_a": f"{wa}/{ba}",
            "think_a_median": round(sorted(think_a)[len(think_a) // 2], 4) if think_a else None,
            "think_a_p99": round(sorted(think_a)[int(len(think_a) * 0.99)], 3) if think_a else None,
            "think_a_max": round(max(think_a), 3) if think_a else None, "alpha": args.alpha, "seconds": round(time.time() - t0, 1)}
     name = lambda s: "探索だけ" if s == "teacher" else f"探索＋{Path(s).parent.name}/{Path(s).name}"  # noqa: E731
-    print(f"{name(args.a)} 対 {name(args.b)}: {wins}/{games} 勝（{wr:.1%} ± {se:.1%}、席0 {out['seat0']:.1%}・席1 {out['seat1']:.1%}）｜"
+    print(f"{name(args.a)} 対 {name(args.b)}: {wins}/{games} 勝（{wr:.1%} ± {se:.1%}、先攻 {out['first']:.1%}・後攻 {out['second']:.1%}）｜"
           f"{out['seconds']:.0f} 秒", flush=True)
     if think_a:
         print(f"自分側（探索 {wa}/{ba}）の 1 手: 中央値 {out['think_a_median']:.3f} 秒・99% {out['think_a_p99']:.2f} 秒・最大 {out['think_a_max']:.2f} 秒（{args.threads} スレッド同時）", flush=True)

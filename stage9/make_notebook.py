@@ -32,12 +32,11 @@ cells = [
     md("""
 # 段階9：練習相手を実戦並みに強くしてから、BOT2 を後攻多めで鍛える（L4・約 6 時間）
 
-**始める前に**：`bot2_m3_m2_ladderfix2.onnx`（いまの BOT2）と `partner_top_init.onnx`（上位の手を覚えさせた相手役）を、Drive の `swb/models/` に置いてください。
+**始める前に**：`bot2_m3_m2_ladderfix2.onnx`（いまの BOT2）と `ppo_fc_allclass_v1.onnx`（相手役の出発点。全クラスで打てるモデル）を、Drive の `swb/models/` に置いてください。
 
 **L4 GPU ランタイム**を選び、「ランタイム → すべてのセルを実行」を押すだけです（A100 でも動きます）。
 
 1. **相手役を鍛える（`PARTNER_MINUTES`）**：相手役が 7 クラスの上位デッキを持ち、いまの BOT2 に勝てるように学びます。ネメシスを多めにします。
-   上位の手から離れすぎないように引き戻しながら学ぶので、BOT2 の癖だけを突く打ち方にはなりにくくしています。
    終わったら、いまの BOT2 の勝率が下がったかを測ります。下がっていなければ相手役は強くなっていないので、2 を飛ばして結果だけ出します。
 2. **BOT2 を鍛える（`BOT2_MINUTES`）**：BOT2 が、対局の 6 割はその相手役と、残りは自分自身と打ちます。7 割は後攻です。
 3. **確かめる（1 の後と合わせて約 50 分）**：探索つき（2/8）で、いまの BOT2 と新しい BOT2 を、いままでの相手役と新しい相手役の両方に当てます。
@@ -58,7 +57,7 @@ PARTNER_BOOST = '7:3'     # 相手役が持つクラスの倍率（ネメシス 
 OPP_BOOST = '7:2,5:1.5,1:1.5'  # BOT2 が当たるクラスの倍率（後攻で負け越しているクラス）
 SECOND_FRAC = 0.7         # BOT2 が後攻になる割合
 PARTNER_SHARE = 0.6       # BOT2 が相手役と打つ割合（残りは自分自身）
-REF_COEF = 0.02           # 相手役を上位の手に引き戻す強さ
+LR = 5e-5                 # 学習率。手元の小さな試しでは 1e-4 で相手役が弱くなり、3e-5 で保てた
 EVAL_PAIRS, EVAL_MINUTES = 84, 12  # 最後の評価。組み合わせごとの対局数（先後入れ替えで 2 倍）と時間の上限
 PLUS = dict(oracle_critic=1, value_distill=0.5, critic_warmup=30, threat_aux=0.1, upgo=0.5)  # 段階6の部品
 REFRESH_DECKS = True      # 始めに SV AiRENA からデッキを取り直す
@@ -94,8 +93,8 @@ def find(name):   # swb/models/ か、MyDrive の直下
         if os.path.exists(f'{d}/{name}'):
             return f'{d}/{name}'
     raise SystemExit(f'{name} が見つかりません。プロジェクトから落として、Drive の swb/models/ に置いてください')
-BOT2_ONNX, TOP_ONNX = find('bot2_m3_m2_ladderfix2.onnx'), find('partner_top_init.onnx')
-print(BOT2_ONNX); print(TOP_ONNX)
+BOT2_ONNX, PARTNER_ONNX = find('bot2_m3_m2_ladderfix2.onnx'), find('ppo_fc_allclass_v1.onnx')
+print(BOT2_ONNX, PARTNER_ONNX, sep='\\n')
 """),
     code("# 2b. " + NOTIFY_CELL.strip("\n")),
     code("""
@@ -125,7 +124,7 @@ def onnx_to_pt(src, dst):
     w = {i.name: torch.from_numpy(nh.to_array(i).copy()) for i in onnx.load(str(src)).graph.initializer}
     torch.save({'model': {k: w[k] for k in ('body.0.weight', 'body.0.bias', 'body.2.weight', 'body.2.bias', 'policy.weight', 'policy.bias', 'value.weight', 'value.bias')},
                 'args': {'hidden': w['body.0.weight'].shape[0], 'hidden2': w['body.2.weight'].shape[0]}, 'update': 0, 'source': str(src)}, dst)
-onnx_to_pt(BOT2_ONNX, '/content/bot2.pt'); onnx_to_pt(TOP_ONNX, '/content/top.pt')
+onnx_to_pt(BOT2_ONNX, '/content/bot2.pt'); onnx_to_pt(PARTNER_ONNX, '/content/partner_init.pt')
 """),
     md("## スクリプト（実行するとファイルに書き出されるだけです）"),
     code("%%writefile /content/opponent_decks.json\n" + (ROOT / "data" / "opponent_decks.json").read_text(encoding="utf-8")),
@@ -167,7 +166,7 @@ def train(name, d, minutes, extra):
     if left < 1 and os.path.exists(f'{d}/policy_latest.pt'):
         print(f'{name} は学習済みです'); return
     cmd = [sys.executable, '-B', 'train_ppo.py', '--core', '/content/swb-core', '--ckpt', d, '--envs', str(ENVS), '--device', DEVICE,
-           '--deck-weighting', 'uniform', '--log-every', '50', '--max-minutes', f'{left:.1f}', '--torch-threads', '2', '--opp-value', '1', '--ent-start', '0.0003'] + extra
+           '--deck-weighting', 'uniform', '--log-every', '50', '--max-minutes', f'{left:.1f}', '--torch-threads', '2', '--opp-value', '1', '--ent-start', '0.0003', '--lr', str(LR)] + extra
     for k, v in PLUS.items():
         cmd += ['--' + k.replace('_', '-'), str(v)]
     print('$', ' '.join(cmd), flush=True)
@@ -185,9 +184,8 @@ def train(name, d, minutes, extra):
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 # 相手役：自分の席 = 相手役（7 クラスの上位デッキ）、相手の席 = いまの BOT2。BOT2 が後攻になる局を多めにする
 train(PARTNER_RUN, PARTNER_DIR, PARTNER_MINUTES,
-      ['--init', '/content/top.pt', '--decks', '/content/bot2_deck.json', '--my-decks', '/content/partner_decks.json', '--my-boost', PARTNER_BOOST,
-       '--fixed-opp', '/content/bot2.pt', '--past-frac', '0.9', '--learn', 'mine', '--second-frac', str(round(1 - SECOND_FRAC, 3)),
-       '--ref', '/content/top.pt', '--ref-coef', str(REF_COEF)])
+      ['--init', '/content/partner_init.pt', '--decks', '/content/bot2_deck.json', '--my-decks', '/content/partner_decks.json', '--my-boost', PARTNER_BOOST,
+       '--fixed-opp', '/content/bot2.pt', '--past-frac', '0.9', '--learn', 'mine', '--second-frac', str(round(1 - SECOND_FRAC, 3))])
 shutil.copyfile(f'{PARTNER_DIR}/policy_latest.pt', '/content/partner.pt')
 
 # 相手役の確認：いまの BOT2 が、新しい相手役に、いままでの相手役（自分自身）より勝てなくなったか。
@@ -195,7 +193,9 @@ shutil.copyfile(f'{PARTNER_DIR}/policy_latest.pt', '/content/partner.pt')
 NETS = {'いまのBOT2': '/content/bot2.pt', '新しいBOT2': f'{BOT2_DIR}/policy_latest.pt', 'いままでの相手役': '/content/bot2.pt', '新しい相手役': '/content/partner.pt'}
 res = {}
 def match(a, b):
-    k, out = f'{a} 対 {b}', f'{LOGS}/eval_{BOT2_RUN}_{list(NETS).index(a)}{list(NETS).index(b)}.json'   # Drive に置き、切れたあとは測り直さない
+    k = f'{a} 対 {b}'
+    ver = (f'_{BOT2_RUN}_{spent(BOT2_DIR):.0f}' if a == '新しいBOT2' else '') + (f'_{PARTNER_RUN}_{spent(PARTNER_DIR):.0f}' if b == '新しい相手役' else '')
+    out = f'{LOGS}/eval_{list(NETS).index(a)}{list(NETS).index(b)}{ver}.json'   # Drive に置き、切れたあとは測り直さない（学習を足したら測り直す）
     if k not in res:
         if not os.path.exists(out):
             write_status('評価中', k)
@@ -227,7 +227,7 @@ if BOT2_TRAINED:
 try:
     lines = ['組み合わせ｜勝率｜先攻｜後攻｜ネメシス相手']
     for k, r in res.items():
-        lines.append(f"{k}｜{r['win_rate']:.0%} ± {r['stderr']:.0%}（{r['games']} 局）｜{r['seat0']:.0%}｜{r['seat1']:.0%}｜{r['by_class'].get('ネメシス', float('nan')):.0%}")
+        lines.append(f"{k}｜{r['win_rate']:.0%} ± {r['stderr']:.0%}（{r['games']} 局）｜{r['first']:.0%}｜{r['second']:.0%}｜{r['by_class'].get('ネメシス', float('nan')):.0%}")
     saved = []
     for name, d in ((PARTNER_RUN, PARTNER_DIR), (BOT2_RUN, BOT2_DIR)):
         if os.path.exists(f'{d}/ppo_policy.onnx'):

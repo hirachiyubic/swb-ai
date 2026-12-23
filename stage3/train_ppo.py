@@ -196,7 +196,7 @@ class Arena:
         self.my_seat = np.zeros(n, np.int64)
         self.opp_class = np.zeros(n, np.int64)
         pairs = [self._new_pair(i) for i in range(n)]
-        self.env = sc.BatchEnv(pairs, self._seeds(n), threads)
+        self.env = sc.BatchEnv(pairs, self._seeds_for(list(range(n))), threads)
         self.obs = np.zeros(n * OBS, np.uint8)
         self.orc = np.zeros(n * ORC, np.uint8)
         self.mask = np.zeros(n * A, np.uint8)
@@ -204,15 +204,31 @@ class Arena:
         self.done = np.zeros(n, np.uint8)
         self.dp = np.zeros(n, np.uint8)
         self.env.reset_rl_v4_into(self.obs, self.orc, self.mask, self.dp)
+        self.second = self.dp != self.my_seat  # 自分が後攻か（最初に手番が来るのは先攻）
 
     def _seeds(self, k: int) -> list[int]:
         s = list(range(self.next_seed, self.next_seed + k))
         self.next_seed += k
         return s
 
+    def _seeds_for(self, idx: list[int]) -> list[int]:
+        """自分が後攻になる割合が second_frac になるように種を選ぶ。
+
+        先攻の席は swb-core が種から決める（席 0 が先攻とは限らない）。中身は Python の random と同じなので、先に計算できる。"""
+        if self.second_frac == 0.5:
+            return self._seeds(len(idx))
+        out = []
+        for i in idx:
+            seat = int(self.my_seat[i])
+            want = 1 - seat if self.rng.random() < self.second_frac else seat
+            while random.Random(self.next_seed).randrange(2) != want:
+                self.next_seed += 1
+            out += self._seeds(1)
+        return out
+
     def _new_pair(self, i: int):
         me, opp = self.decks.me, self.decks.sample()
-        seat = int(self.rng.random() < self.second_frac)
+        seat = int(self.rng.random() < 0.5)
         self.my_seat[i], self.opp_class[i] = seat, opp[1]
         return (me[0], me[1], opp[0], opp[1]) if seat == 0 else (opp[0], opp[1], me[0], me[1])
 
@@ -231,10 +247,11 @@ class Arena:
         if len(idx) == 0:
             return
         idx = [int(i) for i in idx]
-        self.env.reconfigure_slots(idx, [self._new_pair(i) for i in idx], self._seeds(len(idx)))
+        self.env.reconfigure_slots(idx, [self._new_pair(i) for i in idx], self._seeds_for(idx))
         for i in idx:
             self.env.reset_rl_v4_into(self.obs[i * OBS:(i + 1) * OBS], self.orc[i * ORC:(i + 1) * ORC],
                                       self.mask[i * A:(i + 1) * A], self.dp[i:i + 1], start=i, end=i + 1)
+            self.second[i] = self.dp[i] != self.my_seat[i]
 
     def views(self):
         n = self.n
@@ -436,6 +453,8 @@ def main() -> None:
     b_done = torch.zeros(T, N, device=device)
     stepper = ThreadPoolExecutor(1)
     counts = {"games": 0}
+    log_turn = [[0.0, 0], [0.0, 0]]  # vs_turn の、前の表示からの合計
+    vs_turn = [[0.0, 0], [0.0, 0]]  # 同じ局の [先攻の [勝, 局], 後攻の [勝, 局]]（ログ用）
     vs_past = {"w": 0.0, "n": 0}  # 過去の自分との局の結果（PFSP 用）
 
     hist_f = open(args.ckpt / "history.jsonl", "a")
@@ -526,7 +545,10 @@ def main() -> None:
                             ep_stats["seat0_wins" if winner == 0 else "seat1_wins"] += 1
                         if arena.past[i]:  # 過去の自分との局: 学習中の自分（my_seat）が勝ったか
                             vs_past["n"] += 1
-                            vs_past["w"] += 0.5 if r == 0 else float(winner == arena.my_seat[i])
+                            w = 0.5 if r == 0 else float(winner == arena.my_seat[i])
+                            vs_past["w"] += w
+                            vs_turn[int(arena.second[i])][0] += w
+                            vs_turn[int(arena.second[i])][1] += 1
                     turns = arena.env.terminal_turns()
                     ep_stats["turns"] += [turns[i] for i in di if turns[i] is not None]
                     counts["games"] += len(di)
@@ -659,7 +681,10 @@ def main() -> None:
         row = {"update": update, "games": games_total, "samples": samples_total, "learn_samples": n_s, "warmup": warming,
                **{k: v / max(1, n_mb) for k, v in stats.items()}, "explained_var": ev, "explained_var_public": ev_pub, "ent_coef": ent_coef,
                "lr": opt.param_groups[0]["lr"], "rollout_s": round(t_roll, 2), "update_s": round(time.time() - t0 - t_roll, 2),
-               "past": past_name, "time": time.time()}
+               "past": past_name, "vs_past_turn": vs_turn, "time": time.time()}
+        for k in (0, 1):
+            log_turn[k][0] += vs_turn[k][0]; log_turn[k][1] += vs_turn[k][1]
+        vs_turn = [[0.0, 0], [0.0, 0]]
         hist_f.write(json.dumps(row) + "\n")
         hist_f.flush()  # 進み具合をノートブック側から読めるように毎回書き出す
 
@@ -679,9 +704,12 @@ def main() -> None:
             fin = ep_stats["seat0_wins"] + ep_stats["seat1_wins"] + ep_stats["draws"]
             s0 = ep_stats["seat0_wins"] / fin if fin else float("nan")
             mt = float(np.mean(ep_stats["turns"])) if ep_stats["turns"] else float("nan")
+            vt = "・".join(f"{n} {w / g:.1%}（{g:,} 局）" for n, (w, g) in zip(("先攻", "後攻"), log_turn) if g)
+            vt = f"｜{'固定の相手' if args.fixed_opp else '過去の自分'}に {vt}" if vt else ""
+            log_turn = [[0.0, 0], [0.0, 0]]
             left = f"｜止めるまで {hm(deadline - time.time())}" if deadline else ""
             print(f"[{jst()}] 更新 {update:,}｜通算 {games_total / 1e6:.2f}M 局・{samples_total / 1e6:.1f}M 判断｜"
-                  f"{games_log / dt:,.0f} 局/秒｜席0の勝率 {s0:.1%}・平均 {mt:.1f} ターン｜"
+                  f"{games_log / dt:,.0f} 局/秒｜席0の勝率 {s0:.1%}・平均 {mt:.1f} ターン{vt}｜"
                   f"エントロピー {row['ent']:.3f}・KL {row['kl']:.4f}・clip {row['clipfrac']:.2f}・価値の説明率 {ev:.2f}"
                   f"{extra_log}{left}", flush=True)
             t_log, games_log, samples_log = time.time(), 0, 0
