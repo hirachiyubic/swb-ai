@@ -999,6 +999,16 @@ pub unsafe extern "C" fn swb_env_sample(t: *mut TeacherHandle, env: *const Env, 
     })
 }
 
+/// viewer（0 か 1）から見える情報だけの LiveSpec JSON。`swb_free_string` で解放。失敗で null。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_view(env: *const Env, viewer: i64, seed: u64) -> *mut c_char {
+    guarded(std::ptr::null_mut(), || {
+        let env = env.as_ref().ok_or("null env")?;
+        let spec = live::view(env, viewer, seed).map_err(|e| format!("view: {e:?}"))?;
+        Ok(into_raw(serde_json::to_string(&spec).map_err(|e| e.to_string())?))
+    })
+}
+
 /// 局面の状態。0: p0 の番、1: p1 の番、2: p0 の勝ち、3: p1 の勝ち、4: 引き分けか打ち切り。失敗で -1。
 #[no_mangle]
 pub unsafe extern "C" fn swb_env_status(env: *mut Env) -> i32 {

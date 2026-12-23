@@ -58,6 +58,35 @@ public class PolicyTests
     }
 
     [Fact]
+    public void LiveSpec_PassesClueStacksAndFusedCards()
+    {
+        var s = State("arena_state_sim.json");
+        int opp = 1 - s.YourSeat;
+        var o = opp == 0 ? s.Battle.First : s.Battle.Second;
+        o.Board = [new BoardCard { Type = "amulet", Card = new CardRef { CardId = 90001210 }, StackCount = 3 },
+                   new BoardCard { Type = "amulet", Card = new CardRef { CardId = 10031210 }, StackCount = 4 }];
+        o.HandCount = 4;
+        o.PublicHand = null;
+        ActionHistoryEntry E(string kind, int card, int turn, int? count = null) => new()
+        {
+            Seat = opp, ActionType = "move", MoveKind = kind, PlayerTurnCount = turn, Card = new CardRef { CardId = card },
+            FuseCount = count,
+        };
+        // 同じターンの2回目の融合は別の1枚。使った札（素材の多いほう）は手札から消える
+        s.ActionHistory = [E("Fuse", 11074110, 3, 1), E("Fuse", 11074110, 3, 2), E("Fuse", 11074110, 4, 2), E("Play", 11074110, 5)];
+        var side = LiveSpecBuilder.BuildNode(s, Cards)["opp"]!;
+        Assert.Equal(3, (int)side["board"]![0]!["clue_count"]!);
+        Assert.Null(side["board"]![0]!["stack"]);
+        Assert.Equal(4, (int)side["board"]![1]!["stack"]!);
+        Assert.Equal([11074110], side["hand"]!.AsArray().Select(x => (int)x!));
+        Assert.Equal(3, (int)side["hand_hidden"]!);
+        var f = Assert.Single(side["fusions"]!.AsArray())!;
+        Assert.Equal(2, f["materials"]!.AsArray().Count);
+        Assert.All(f["materials"]!.AsArray(), m => Assert.Null(m!["card"])); // 相手の素材が何かは分からない
+        if (NativeAvailable()) Assert.NotEmpty(SwbNative.LiveEval(LiveSpecBuilder.Build(s, Cards)).Actions);
+    }
+
+    [Fact]
     public void IndexOf_MatchesKindsAndSlots()
     {
         var pool = new List<Candidate>

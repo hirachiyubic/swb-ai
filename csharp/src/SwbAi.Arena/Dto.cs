@@ -57,7 +57,8 @@ public sealed class ActionHistoryEntry
     public string? MoveKind { get; set; }
     public CardRef? Card { get; set; }
     public CardRef? TargetCard { get; set; }
-    public List<CardRef>? FuseMaterials { get; set; }
+    /// <summary>融合に使った素材の枚数（素材が何かは公開されない）。</summary>
+    public int? FuseCount { get; set; }
     public string? Description { get; set; }
 }
 
@@ -168,6 +169,8 @@ public sealed class HandCardDto
     public int AtkMod { get; set; }
     public int DefMod { get; set; }
     public int KwMod { get; set; }
+    /// <summary>融合したことがある札か。</summary>
+    public bool Fused { get; set; }
     public bool FusedThisTurn { get; set; }
 }
 

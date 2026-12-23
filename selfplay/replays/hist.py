@@ -7,7 +7,7 @@ def name_map(d):
         for h in ('firstHand','secondHand'):
             for c in f[h] or []: m[c['name']]=c['cardId']
     return m
-def strip(n): return re.sub(r'\(\d+/\d+\)$','',n)
+def strip(n): return re.sub(r'\((\d+/\d+|コスト\d+)\)$','',n)
 def build(d, upto_seq):
     m=name_map(d); hist=[]; miss=set()
     frames={f['seq']:f for f in d['replayFrames']}
@@ -27,7 +27,7 @@ def build(d, upto_seq):
             elif mm:=re.match(r'(.+)で(.+)を攻撃$',s): e['moveKind']='Attack'; e['card']=ref(mm[1]); e['targetCard']=ref(mm[2])
             elif mm:=re.match(r'(.+)を超進化$',s): e['moveKind']='SuperEvolve'; e['card']=ref(mm[1])
             elif mm:=re.match(r'(.+)を進化$',s): e['moveKind']='Evolve'; e['card']=ref(mm[1])
-            elif mm:=re.match(r'(.+)に(.+)を融合$',s): e['moveKind']='Fuse'; e['card']=ref(mm[1])
+            elif mm:=re.match(r'(.+)に(.+)を融合$',s): e['moveKind']='Fuse'; e['card']=ref(mm[1]); e['fuseCount']=1
             elif mm:=re.match(r'(.+)をアクト$',s): e['moveKind']='Act'; e['card']=ref(mm[1])
             elif mm:=re.match(r'(.+)をプレイ$',s): e['moveKind']='Play'; e['card']=ref(mm[1])
             else: miss.add('?'+s)

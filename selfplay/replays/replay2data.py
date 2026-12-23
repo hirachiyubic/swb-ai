@@ -11,7 +11,7 @@ class Spec:
     def build(s,state):
         s.p.stdin.write(json.dumps({'type':'build_spec','state':state},ensure_ascii=False)+'\n'); s.p.stdin.flush()
         return s.p.stdout.readline().strip()
-def strip(n): return re.sub(r'\(\d+/\d+\)$','',n)
+strip=H.strip
 def convert_frame(d, k, seat, decks):
     f=d['replayFrames'][k]; S=['first','second']; Hh=['firstHand','secondHand']
     battle={}

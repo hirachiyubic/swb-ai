@@ -21,7 +21,10 @@ public static class LiveSpecBuilder
 
     private static readonly HashSet<string> PlayKinds = ["Play", "PlayEnhanced", "PlayAsAmulet", "PlayAsAccelerate"];
 
-    public sealed record Options(bool History = true, bool Destroyed = true, bool Graveyard = true, bool Crests = true, bool PublicHand = true);
+    /// <summary>証拠を数えるアミュレット（理想郷・ニーゲルヘリア、神域の物証）。swb_bundle.json で「证据」を持つカード。</summary>
+    private static readonly HashSet<int> ClueCards = [11003210, 90001210];
+
+    public sealed record Options(bool History = true, bool Destroyed = true, bool Graveyard = true, bool Crests = true, bool PublicHand = true, bool Fusions = true);
 
     public static string Build(GameStateResponse s, CardDb cards, Options? options = null) =>
         BuildNode(s, cards, options).ToJsonString();
@@ -80,9 +83,12 @@ public static class LiveSpecBuilder
         if (p.ExtraPpUsedThisTurn) d["extra_pp_active"] = true;
         if (pending) d["extra_pp_pending"] = true;
 
+        var fused = o.Fusions ? FusedInHand(s.ActionHistory, seat) : [];
+        List<int> handIds;
         if (isMe)
         {
             var hand = p.Hand ?? [];
+            handIds = [.. hand.Select(h => h.Card.CardId)];
             d["hand"] = Ids(hand.Select(h => h.Card.CardId));
             var info = new JsonArray();
             foreach (var h in hand)
@@ -103,12 +109,16 @@ public static class LiveSpecBuilder
         }
         else
         {
-            // 相手の手札のうち、公開されたと分かっている札（場から戻った札など）
+            // 相手の手札のうち、公開されたと分かっている札（場から戻った札など）と、融合したので持っていると分かる札
             var known = o.PublicHand ? (p.PublicHand ?? []).Take(p.HandCount).Select(h => h.Card.CardId).ToList() : [];
+            foreach (var g in fused.GroupBy(f => f.Card))
+                for (int i = known.Count(c => c == g.Key); i < g.Count() && known.Count < p.HandCount; i++) known.Add(g.Key);
+            handIds = known;
             d["hand"] = Ids(known);
             d["hand_hidden"] = p.HandCount - known.Count;
         }
 
+        AddFusions(d, fused, handIds, isMe ? p.Hand : null, p.TurnCount);
         d["board"] = Board(p, cards);
         if (o.Crests) AddCrests(d, p);
 
@@ -182,6 +192,77 @@ public static class LiveSpecBuilder
         return d;
     }
 
+    /// <summary>
+    /// 融合したあとも手札に残るカードと、その素材の代わりに渡すカード。AiRENA は素材が何かを返さないが、swb-core は
+    /// 自分の素材にカード番号を求めるので、条件に合う1枚で埋める。効果は「融合したか」と枚数しか見ない。
+    /// </summary>
+    private static readonly Dictionary<int, int> FusionStandIn = new()
+    {
+        [11072310] = 90001210, [11073310] = 90001210, [11074110] = 90001210, // ネメシス：アミュレット
+        [10933110] = 90001210, [10934110] = 90001210,                         // ウィッチ：何でもよい
+        [10213310] = 10011110,                                                // エルフのカード
+        [10323310] = 90021310, [10324110] = 90021310,                         // 財宝
+    };
+
+    /// <summary>融合した手札1枚。Sequences は素材ごとの「何番目の融合か」。</summary>
+    private sealed record FusedCard(int Card, List<int> Sequences)
+    {
+        public int LastTurn { get; set; }
+    }
+
+    /// <summary>
+    /// 公開行動履歴から、融合したあとまだ使っていない手札を数える。履歴にはどの1枚に融合したかが出ないので、
+    /// 「1枚につき1ターンに1回」の決まりから、同じターンの2回目以降は別の1枚と見なす。
+    /// 使ったときは、素材がいちばん多い札から減らす。
+    /// </summary>
+    private static List<FusedCard> FusedInHand(List<ActionHistoryEntry>? history, int seat)
+    {
+        var fused = new List<FusedCard>();
+        int sequence = 0;
+        foreach (var e in history ?? [])
+        {
+            if (e.Seat != seat || e.ActionType != "move" || e.Card is not { } card || !FusionStandIn.ContainsKey(card.CardId)) continue;
+            if (e.MoveKind == "Fuse")
+            {
+                var f = fused.Find(x => x.Card == card.CardId && x.LastTurn != e.PlayerTurnCount);
+                if (f is null) fused.Add(f = new FusedCard(card.CardId, []));
+                f.LastTurn = e.PlayerTurnCount;
+                for (int i = 0; i < Math.Max(1, e.FuseCount ?? 1); i++) f.Sequences.Add(++sequence);
+            }
+            else if (e.MoveKind is string mk && PlayKinds.Contains(mk) && fused.Where(x => x.Card == card.CardId).MaxBy(x => x.Sequences.Count) is { } used)
+            {
+                fused.Remove(used);
+            }
+        }
+        return fused;
+    }
+
+    private static void AddFusions(JsonObject d, List<FusedCard> fused, List<int> hand, List<HandCardDto>? mine, int turnCount)
+    {
+        var fusions = new JsonArray();
+        var taken = new HashSet<int>();
+        foreach (var f in fused)
+        {
+            bool now = f.LastTurn == turnCount;
+            // 自分の手札は、融合した札とこのターンに融合した札が分かるので、それに合わせる
+            var slots = Enumerable.Range(0, hand.Count).Where(i => hand[i] == f.Card && !taken.Contains(i) && (mine is null || mine[i].Fused)).ToList();
+            if (slots.Count == 0) continue;
+            int slot = mine is null ? slots[0] : slots.OrderBy(i => mine[i].FusedThisTurn == now ? 0 : 1).First();
+            taken.Add(slot);
+            var materials = new JsonArray();
+            foreach (int sequence in f.Sequences)
+            {
+                var m = new JsonObject { ["into_card"] = f.Card, ["sequence"] = sequence };
+                if (mine is not null) m["card"] = FusionStandIn[f.Card];
+                materials.Add(m);
+            }
+            var o = new JsonObject { ["zone"] = "hand", ["slot"] = slot, ["materials"] = materials };
+            if (mine is null ? now : mine[slot].FusedThisTurn) o["used_this_turn"] = true;
+            fusions.Add(o);
+        }
+        if (fusions.Count > 0) d["fusions"] = fusions;
+    }
+
     /// <summary>クレスト（紋章と信仰）。表にないものと、同じものの2つ目以降は swb-core が受け取れないので省く。</summary>
     private static void AddCrests(JsonObject d, PlayerState p)
     {
@@ -216,7 +297,8 @@ public static class LiveSpecBuilder
             {
                 var a = new JsonObject { ["kind"] = "amulet", ["card"] = b.Card.CardId, ["activated"] = b.ActedThisTurn };
                 if (b.Countdown is int cd) a["countdown"] = cd;
-                if (b.StackCount > 0) a["stack"] = b.StackCount;
+                // AiRENA の stackCount は土の印と証拠の両方に使われるが、swb-core では別の欄
+                if (b.StackCount > 0) a[ClueCards.Contains(b.Card.CardId) ? "clue_count" : "stack"] = b.StackCount;
                 board.Add(a);
                 continue;
             }
