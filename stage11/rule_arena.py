@@ -21,7 +21,7 @@ for p in (HERE, HERE.parent / "stage10"):
         break
 
 FIELDS = (("obs", 1792, np.uint8), ("orc", 256, np.uint8), ("mask", 112, np.uint8), ("rew", 1, np.float32), ("done", 1, np.uint8),
-          ("dp", 1, np.uint8), ("act", 1, np.int64), ("first", 1, np.uint8))
+          ("dp", 1, np.uint8), ("act", 1, np.int64), ("first", 1, np.uint8), ("old", 1, np.uint8))
 MAX_MOVES = 600  # モデルの手がこれを超えたら引き分けで打ち切る
 
 
@@ -54,6 +54,7 @@ class Table:
             pair = [(d["card_ids"], d["class_id"]) for d in ((me, foe) if self.seat == 0 else (foe, me))]
             self.game = rulebot.sc.new_game(*pair[0], *pair[1], self.rng.randrange(2 ** 40), first)
             self.first, self.moves = first == self.seat, 0
+            self.old = me.get("kind") == "old"
             self.bot = rulebot.RuleBot(self.book, self.plans[foe["plan"]]["plan"])
             if self.advance():
                 return
@@ -84,7 +85,7 @@ class Table:
         f["orc"][i] = np.frombuffer(g.observation_oracle_v4(), np.uint8)
         f["mask"][i] = 0
         f["mask"][i][g.legal_actions()] = 1
-        f["dp"][i], f["first"][i] = self.seat, self.first
+        f["dp"][i], f["first"][i], f["old"][i] = self.seat, self.first, self.old
 
 
 def by_class(path, need_plan):
@@ -226,6 +227,13 @@ class MixedArena:
                     done, rew = self.done[i], self.rew[i]
                     self.pull(i, i + 1)
                     self.done[i], self.rew[i] = done, rew
+
+    def old_turn(self, a, b):
+        """[a, b) で、いま手番の席がいままでのデッキを持っているか（train_ppo.py の --ref-old）。"""
+        out = np.zeros(b - a, bool)
+        for x, y, src, i, j in self.cut(a, b):
+            out[x - a:y - a] = src.f["old"][i:j] if src is self.rule else src.old_turn(i, j)
+        return out
 
     def views(self):
         return self.obs.reshape(self.n, -1), self.mask.reshape(self.n, -1)

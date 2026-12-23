@@ -24,8 +24,14 @@ def to_pt(src, dst):
 
 def to_onnx(src, dst):
     ck = torch.load(src, map_location="cpu", weights_only=False)
-    net = BCNet(ck["args"]["hidden"], ck["args"]["hidden2"])
-    net.load_state_dict(ck["model"])
+    if ck.get("arch") == "card":  # 段階12
+        if (HERE.parent / "stage12").exists():
+            sys.path.insert(0, str(HERE.parent / "stage12"))
+        from card_net import bake, load_card
+        net = bake(load_card(ck))
+    else:
+        net = BCNet(ck["args"]["hidden"], ck["args"]["hidden2"])
+        net.load_state_dict(ck["model"])
     export_onnx(net, Path(dst))
 
 

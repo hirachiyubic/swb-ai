@@ -95,6 +95,7 @@ class Decks:
                  me_from: Path | None = None):
         data = json.loads(path.read_text(encoding="utf-8"))["decks"]
         self.pool = [deck_tuple(d) for d in data]
+        self.old = {tuple(d["card_ids"]) for d in data if d.get("kind") == "old"}  # いままでのデッキ（段階12。--ref-old）
         self.my_pool, self.my_weights = [], []
         if my_decks:
             self.my_pool = [deck_tuple(d) for d in json.loads(Path(my_decks).read_text(encoding="utf-8"))["decks"]]
@@ -148,6 +149,13 @@ class Decks:
 
 # ---------------------------------------------------------------- 方策
 
+def card_net():
+    if (HERE.parent / "stage12").exists():
+        sys.path.insert(0, str(HERE.parent / "stage12"))
+    import card_net as m
+    return m
+
+
 def load_net(path: Path, device) -> BCNet:
     ck = torch.load(path, map_location="cpu", weights_only=False)
     if ck.get("arch") == "tf":  # 段階5の Transformer（stage5/tfnet.py）。入出力は BCNet と同じ
@@ -155,6 +163,8 @@ def load_net(path: Path, device) -> BCNet:
             sys.path.insert(0, str(HERE.parent / "stage5"))
         from tfnet import load_tf
         return load_tf(ck).to(device)
+    if ck.get("arch") == "card":  # 段階12（stage12/card_net.py）。入出力は BCNet と同じ
+        return card_net().load_card(ck).to(device)
     a = ck["args"]
     net = BCNet(a["hidden"], a["hidden2"])
     net.load_state_dict(ck["model"])
@@ -163,7 +173,10 @@ def load_net(path: Path, device) -> BCNet:
 
 def policy_ckpt(net: BCNet, hidden: int, hidden2: int, extra: dict) -> dict:
     """eval_bc.py / eval_ppo.py がそのまま読める形。"""
-    return {"model": {k: v.detach().cpu() for k, v in net.state_dict().items()}, "args": {"hidden": hidden, "hidden2": hidden2}, **extra}
+    model = {k: v.detach().cpu() for k, v in net.state_dict().items()}
+    if hasattr(net, "mix"):  # CardNet
+        return {"arch": "card", "model": model, "args": card_net().card_args(net), **extra}
+    return {"model": model, "args": {"hidden": hidden, "hidden2": hidden2}, **extra}
 
 
 def masked(logits: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -195,6 +208,7 @@ class Arena:
         rng.shuffle(self.past)  # 枠の割り当ては固定（過去の自分との対局が常に約 20%）
         self.my_seat = np.zeros(n, np.int64)
         self.opp_class = np.zeros(n, np.int64)
+        self.old_deck = np.zeros((n, 2), bool)  # 席ごとに、いままでのデッキ（一覧の kind が old）を持っているか
         pairs = [self._new_pair(i) for i in range(n)]
         self.env = sc.BatchEnv(pairs, self._seeds_for(list(range(n))), threads)
         self.obs = np.zeros(n * OBS, np.uint8)
@@ -230,6 +244,8 @@ class Arena:
         me, opp = self.decks.me, self.decks.sample()
         seat = int(self.rng.random() < 0.5)
         self.my_seat[i], self.opp_class[i] = seat, opp[1]
+        if self.decks.old:
+            self.old_deck[i, seat], self.old_deck[i, 1 - seat] = tuple(me[0]) in self.decks.old, tuple(opp[0]) in self.decks.old
         return (me[0], me[1], opp[0], opp[1]) if seat == 0 else (opp[0], opp[1], me[0], me[1])
 
     def step(self, actions: np.ndarray, a: int = 0, b: int | None = None) -> None:
@@ -252,6 +268,10 @@ class Arena:
             self.env.reset_rl_v4_into(self.obs[i * OBS:(i + 1) * OBS], self.orc[i * ORC:(i + 1) * ORC],
                                       self.mask[i * A:(i + 1) * A], self.dp[i:i + 1], start=i, end=i + 1)
             self.second[i] = self.dp[i] != self.my_seat[i]
+
+    def old_turn(self, a: int, b: int) -> np.ndarray:
+        """スロット [a, b) で、いま手番の席がいままでのデッキを持っているか。"""
+        return self.old_deck[np.arange(a, b), self.dp[a:b]]
 
     def views(self):
         n = self.n
@@ -342,6 +362,8 @@ def main() -> None:
     ap.add_argument("--opp-value", type=int, default=0, help="1 = 過去の自分・--fixed-opp の手番の局面でも価値だけは学ぶ（探索は相手番の局面も採点するため）")
     ap.add_argument("--ref", type=Path, help="この方策（.pt）から離れすぎないようにする。--ref-coef と一緒に使う")
     ap.add_argument("--ref-coef", type=float, default=0.0, help="KL(--ref ‖ 今の方策) の重み")
+    ap.add_argument("--ref-old", type=Path, help="いままでのデッキ（一覧の kind が old）を持つ席だけ、この方策（.pt）から離れすぎないようにする（段階12）")
+    ap.add_argument("--ref-old-coef", type=float, default=0.2, help="KL(--ref-old ‖ 今の方策) の重み")
     ap.add_argument("--snapshot-every", type=int, default=200, help="この更新回数ごとに相手プールへ加える")
     ap.add_argument("--opp-refresh", type=int, default=50, help="この更新回数ごとに過去の自分を引き直す")
     ap.add_argument("--pool-max", type=int, default=50)
@@ -387,7 +409,11 @@ def main() -> None:
             raise SystemExit("--init に BC の best.pt を指定してください（再開なら --ckpt に last.pt が必要）")
         ck = torch.load(args.init, map_location="cpu", weights_only=False)
         hidden, hidden2 = ck["args"]["hidden"], ck["args"]["hidden2"]
-    net = BCNet(hidden, hidden2).to(device)
+    src = state or ck
+    if src.get("arch") == "card":
+        net = card_net().load_card({"args": src.get("net_args") or src["args"], "model": src["model"]}).to(device)
+    else:
+        net = BCNet(hidden, hidden2).to(device)
     if state:
         net.load_state_dict(state["model"])
     else:
@@ -434,6 +460,7 @@ def main() -> None:
         return load_net(f, device).eval(), f.stem
 
     ref_net = load_net(args.ref, device).eval() if args.ref and args.ref_coef > 0 else None
+    ref_old = load_net(args.ref_old, device).eval() if args.ref_old and args.ref_old_coef > 0 else None
     past_net, past_name = pick_past()
     n_rule = int(args.envs * args.rule_frac) // 2 * 2
     arena = Arena(args.envs - n_rule, args.threads, decks, args.past_frac, args.seed + update, rng, args.second_frac)
@@ -462,6 +489,7 @@ def main() -> None:
     b_dp = torch.zeros(T, N, dtype=torch.long, device=device)
     b_learn = torch.zeros(T, N, dtype=torch.bool, device=device)
     b_vonly = torch.zeros(T, N, dtype=torch.bool, device=device)  # 価値だけ学ぶ局面（--opp-value）
+    b_old = torch.zeros(T, N, dtype=torch.bool, device=device)  # いままでのデッキの手番か（--ref-old）
     b_rew = torch.zeros(T, N, device=device)
     b_done = torch.zeros(T, N, device=device)
     stepper = ThreadPoolExecutor(1)
@@ -478,7 +506,8 @@ def main() -> None:
     stop_reason = None
 
     def save_all(final: bool = False) -> None:
-        atomic_save({"model": net.state_dict(), "opt": opt.state_dict(), "update": update, "games": games_total, "samples": samples_total,
+        card = {"arch": "card", "net_args": card_net().card_args(net)} if hasattr(net, "mix") else {}
+        atomic_save({**card, "model": net.state_dict(), "opt": opt.state_dict(), "update": update, "games": games_total, "samples": samples_total,
                      "opt_steps": opt_steps, "best": best, "rng": rng.getstate(), "hidden": hidden, "hidden2": hidden2,
                      "plus": plus.state_dict() if plus is not None else None, "opt_plus": opt_plus.state_dict() if plus is not None else None,
                      "plus_warm": plus.warm_done if plus is not None else 0, "pfsp": pfsp.stats,
@@ -535,6 +564,7 @@ def main() -> None:
                     learn &= dp == seat
                 logp = torch.log_softmax(lg, 1).gather(1, a[:, None]).squeeze(1)
                 return {"o": o, "m": m, "a": a, "v": v, "pv": pv, "orc": orc, "dp": dp, "learn": learn, "vonly": opp_turn, "logp": logp,
+                        "old": torch.from_numpy(arena.old_turn(lo, hi)).to(device) if ref_old is not None else False,
                         "a_np": a.cpu().numpy(), "acting": arena.dp[lo:hi].astype(np.int64)}
 
             def record(t: int, lo: int, hi: int, r: dict) -> None:
@@ -542,6 +572,7 @@ def main() -> None:
                 b_val[t, lo:hi], b_dp[t, lo:hi], b_learn[t, lo:hi], b_logp[t, lo:hi] = r["v"], r["dp"], r["learn"], r["logp"]
                 b_pval[t, lo:hi] = r["pv"]
                 b_vonly[t, lo:hi] = r["vonly"]
+                b_old[t, lo:hi] = r["old"]
                 if b_orc is not None:
                     b_orc[t, lo:hi] = r["orc"]
 
@@ -622,7 +653,7 @@ def main() -> None:
         f_orc = b_orc.reshape(-1, b_orc.shape[-1]) if b_orc is not None else None
         f_upgo = upgo.reshape(-1) if upgo is not None else None
         ent_coef = args.ent_end + (args.ent_start - args.ent_end) * max(0.0, 1.0 - update / max(1, args.ent_anneal))
-        stats = {"pg": 0.0, "vf": 0.0, "ent": 0.0, "kl": 0.0, "clipfrac": 0.0, "vf_oracle": 0.0, "threat": 0.0, "upgo": 0.0, "kl_ref": 0.0}
+        stats = {"pg": 0.0, "vf": 0.0, "ent": 0.0, "kl": 0.0, "clipfrac": 0.0, "vf_oracle": 0.0, "threat": 0.0, "upgo": 0.0, "kl_ref": 0.0, "kl_old": 0.0}
         n_mb = 0
         for _ in range(args.epochs):
             perm = sel[torch.randperm(n_s, device=device)]
@@ -663,6 +694,15 @@ def main() -> None:
                     kl_ref = (ref_lp.exp() * (ref_lp - lp_all).clamp(min=-30, max=30)).sum(1).mean()
                     loss = loss + args.ref_coef * kl_ref
                     stats["kl_ref"] += kl_ref.item()
+                if ref_old is not None and not warming:
+                    k_old = b_old.reshape(-1)[p_idx].nonzero().squeeze(1)
+                    if len(k_old):
+                        o_idx = p_idx[k_old]
+                        with torch.no_grad():
+                            ref_lp = torch.log_softmax(masked(ref_old(f_obs[o_idx].float())[0], f_mask[o_idx]), 1)
+                        kl_old = (ref_lp.exp() * (ref_lp - lp_all[k_old]).clamp(min=-30, max=30)).sum(1)
+                        loss = loss + args.ref_old_coef * kl_old.sum() / len(p_idx)
+                        stats["kl_old"] += kl_old.mean().item()
                 if not warming:  # 価値ネットのウォームアップ中は方策を動かさない
                     loss = loss + pg - ent_coef * ent
                 for g in opt.param_groups:
@@ -731,6 +771,8 @@ def main() -> None:
             rt = "・".join(f"{n} {w / g:.1%}（{g:,} 局）" for n, (w, g) in zip(("先攻", "後攻"), log_rule) if g)
             vt += f"｜ルールBotに {rt}" if rt else ""
             log_rule = [[0.0, 0], [0.0, 0]]
+            if ref_old is not None:
+                extra_log += f"｜いままでのデッキの打ち方のずれ {row['kl_old']:.4f}"
             left = f"｜止めるまで {hm(deadline - time.time())}" if deadline else ""
             print(f"[{jst()}] 更新 {update:,}｜通算 {games_total / 1e6:.2f}M 局・{samples_total / 1e6:.1f}M 判断｜"
                   f"{games_log / dt:,.0f} 局/秒｜席0の勝率 {s0:.1%}・平均 {mt:.1f} ターン{vt}｜"
