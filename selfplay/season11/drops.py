@@ -38,11 +38,12 @@ def main():
     ap.add_argument("model")
     ap.add_argument("states", nargs="+")
     ap.add_argument("--search", default="8/32")
+    ap.add_argument("--all", action="store_true", help="勝った対局も並べる")
     x = ap.parse_args()
     jobs, label = [], []
     for f in x.states:
         end = json.loads(Path(f).read_text(encoding="utf-8").splitlines()[-1])
-        if end["status"] != "finished" or end["battle"]["winner"] in (None, end["yourSeat"]):
+        if not x.all and (end["status"] != "finished" or end["battle"]["winner"] in (None, end["yourSeat"])):
             continue
         r = subprocess.run(["dotnet", "swbai.dll", "specs", "--states", os.path.abspath(f)], cwd=x.bot, capture_output=True, text=True, check=True)
         seen = set()
