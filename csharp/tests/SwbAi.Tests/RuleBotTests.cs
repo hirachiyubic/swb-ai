@@ -142,6 +142,22 @@ public class DeckTests
         Assert.Equal([0], new RuleBot(CardDb.LoadDefault()).MulliganReturns(hand).Order());
     }
 
+    [Theory]
+    // グレモリー2枚・キャット・徒姫：前のめりは2コストを2枚とも、ためは1枚だけ残す
+    [InlineData(1, 1, new[] { 11054120, 11054120, 10752110, 10754110 }, new[] { 3 })]
+    [InlineData(2, 1, new[] { 11054120, 11054120, 10752110, 10754110 }, new[] { 1, 3 })]
+    // 低コストがなければ、前のめりはキャットも戻して探しに行く
+    [InlineData(1, 5, new[] { 10752110, 10753310, 10954120, 10952110 }, new[] { 0, 1, 2 })]
+    // ためは、ナイトメア相手なら大佐と徒姫を組で残す
+    [InlineData(2, 5, new[] { 10752110, 10754110, 10954120, 10952110 }, new[] { 2 })]
+    // ビショップ相手はキャットの代わりにセレス
+    [InlineData(2, 6, new[] { 10752110, 10854120, 10951120, 10952110 }, new[] { 0, 3 })]
+    public void SecondMulligan_FollowsPlan(int plan, int oppClass, int[] hand, int[] returned)
+    {
+        var bot = new RuleBot(CardDb.LoadDefault()) { MulliganKeep = Decks.NightmareSecondMulligan(plan, oppClass, hand) };
+        Assert.Equal(returned, bot.MulliganReturns(hand.Select((id, i) => new HandCard(i, id, 1))).Order());
+    }
+
     [Fact]
     public void Decks_ClassIsReadFromCardIds()
     {

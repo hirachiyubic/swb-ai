@@ -16,6 +16,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     private readonly SwbNative.Teacher _teacher;
     private readonly RuleBot _fallback;
     private readonly IReadOnlyDictionary<int, int>? _mulliganKeep;
+    private readonly int _secondPlan;
     private PolicyModel? _oppValueModel;
     private int? _oppValueClass;
     private bool _oppValueOn;
@@ -49,6 +50,8 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         // 上位の手をまねた方策の対数確率を、探索の評価値に足す
         if (priorModel is not null) _teacher.SetPriorModel(priorModel, priorWeight);
         _mulliganKeep = mulliganKeep;
+        // 後攻の方針（エクストラPPは探索側、マリガンはこちら）
+        _secondPlan = (int)(search?.GetValueOrDefault("second_plan") ?? 0f);
         _fallback = new RuleBot(cards) { MulliganKeep = mulliganKeep };
         _log = log ?? (_ => { });
         Name = $"teacher:{worlds}:{beam}" + (valueModel is null ? "" : $":value{valueAlpha}") + (priorModel is null ? "" : $":prior{priorWeight}");
@@ -101,7 +104,9 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             var opp = state.YourSeat == 0 ? state.Battle.Second : state.Battle.First;
             int cls = Decks.ClassOf(opp.InitialDeck.Select(c => c.CardId));
             _fallback.MulliganKeep = ReferenceEquals(_mulliganKeep, Decks.NightmareMulligan) && Decks.NightmareMulliganByClass.TryGetValue(cls, out var t) ? t : _mulliganKeep;
-            if (pool.Any(c => c.Candidate.Kind == ActKind.Mulligan)) _log($"  マリガン: 相手クラス {cls}");
+            bool second = _secondPlan > 0 && !view.IsFirst && ReferenceEquals(_mulliganKeep, Decks.NightmareMulligan);
+            if (second) _fallback.MulliganKeep = Decks.NightmareSecondMulligan(_secondPlan, cls, view.Hand.Select(h => h.CardId));
+            if (pool.Any(c => c.Candidate.Kind == ActKind.Mulligan)) _log($"  マリガン: 相手クラス {cls}" + (second ? $"（後攻の方針 {_secondPlan}）" : ""));
         }
         FallbackMoves++;
         PlannedChoices = null;

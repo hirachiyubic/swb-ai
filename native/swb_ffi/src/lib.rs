@@ -572,6 +572,14 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
                 t.lines.invalidate();
                 return Ok(0);
             }
+            "second_plan" => {
+                if ![0.0, 1.0, 2.0].contains(&value) {
+                    return Err(format!("{name} must be 0, 1 or 2"));
+                }
+                t.aggro.second_plan = value as u8;
+                t.lines.invalidate();
+                return Ok(0);
+            }
             "extra_plies" | "deep_top" => {
                 if value < 0.0 || (name == "deep_top" && value < 1.0) {
                     return Err(format!("{name} is out of range"));
@@ -879,6 +887,7 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         if env.core.state.players[env.decision_player() as usize].turns_started > 3 {
             acfg.xpp_hold = 0.0;
         }
+        acfg.xpp_hold += aggro::second_xpp(&env.core, env.decision_player(), t.aggro.second_plan);
         let aggro = aggro::Aggro { inner: base, cfg: acfg, root: env.decision_player() };
         let ev: &dyn Evaluator = if acfg.active() { &aggro } else { base };
         let out = if t.compact {

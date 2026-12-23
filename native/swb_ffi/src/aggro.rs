@@ -26,6 +26,41 @@ pub struct AggroCfg {
     pub sep_hold: f32,
     /// 後攻の 1〜3 ターン目に、エクストラPPをまだ使っていないときの加点（4〜5 ターン目まで残しやすくする）。
     pub xpp_hold: f32,
+    /// 後攻のエクストラPPの方針。手番の初めの手札で決める（`second_xpp`）。0 なら使わない。
+    pub second_plan: u8,
+}
+
+/// 後攻の 1〜3 ターン目に、エクストラPPを残す（正）・すぐ使う（負）ほうへ寄せる強さ。
+const SECOND_WEIGHT: f32 = 0.3;
+
+/// 人のナイトメアの後攻の打ち方をまねた、エクストラPPの加点（`xpp_hold` に足す）。`root` が後攻でなければ 0。
+///
+/// - 1（前のめり）: 1 ターン目に、2 コストのフォロワーと、2 ターン目に出す 2 コストの札がそろっていれば
+///   すぐ使う。そろっていなければ 1 ターン目には使わない
+/// - 2（ため）: 3 ターン目まで、タイトロープキャット（ビショップ相手はセレスも）を持っていれば残す
+pub fn second_xpp(e: &Engine, root: i64, plan: u8) -> f32 {
+    const CAT: i64 = 10752110;
+    const CERES: i64 = 10854120;
+    const CRYSTAL: i64 = 10952110; // 淵底の大佐（2 コストのアミュレットとして置ける）
+    const BISHOP: i64 = 6;
+    let me = &e.state.players[root as usize];
+    if root == e.state.first_player() || me.extra_pp_uses > 0 || me.turns_started > 3 {
+        return 0.0;
+    }
+    let count = |f: &dyn Fn(&HandCard) -> bool| me.hand.iter().filter(|h| f(h)).count();
+    match plan {
+        1 if me.turns_started <= 1 => {
+            let two = count(&|h| h.definition.is_follower && h.current_cost() == 2);
+            let crystal = count(&|h| h.definition.card_id == CRYSTAL);
+            if two >= 1 && two + crystal >= 2 { -SECOND_WEIGHT } else { SECOND_WEIGHT }
+        }
+        2 => {
+            let bishop = e.state.players[(1 - root) as usize].class_id == BISHOP;
+            let keep = count(&|h| h.definition.card_id == CAT || (bishop && h.definition.card_id == CERES));
+            if keep > 0 { SECOND_WEIGHT } else { 0.0 }
+        }
+        _ => 0.0,
+    }
 }
 
 impl AggroCfg {

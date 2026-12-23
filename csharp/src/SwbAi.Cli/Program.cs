@@ -193,6 +193,7 @@ try
                          [--opp-value-class 6]                                 相手がそのクラス番号のときだけ（6 はビショップ）
                          [--search compact=0,node_cap=40000]                    teacher の探索の作り（compact=0 で局面を丸ごと持つ元の探索）
                          [--search lethal_nodes=1000000,lethal_worlds=8]        teacher の探索の前にリーサル計算（このターンで倒し切る手順を探す）
+                         [--search second_plan=1]                               後攻のナイトメアの打ち方（1 前のめり、2 キャットまでエクストラPPをためる）
                          [--world-chunk 4]                                      元の探索（compact=0）で一度に探索する世界の数（0 で分けない）
                                                             SV AiRENA で対局（SVA_API_KEY）
                   selfplay [--games N] [--agents 1,2] [--bot-a rule] [--bot-b rule] [--room KEY] [--log-dir results]
