@@ -58,12 +58,26 @@ def show_moves(s):
     print()
 
 
+def show_ends(path, state_dir):
+    """自分の各ターンの終わりの局面（体力、余ったPP、残した手札、両者の場）。--state-dir で残した jsonl から作る。"""
+    last = {}
+    for line in (state_dir / f"{path}.jsonl").read_text(encoding="utf-8").splitlines():
+        s = json.loads(line)
+        me, foe = (s["battle"][k] for k in (("first", "second") if s["yourSeat"] == 0 else ("second", "first")))
+        last[me["turnCount"]] = (me, foe)
+    name = lambda c: NAMES.get(c["cardId"], str(c["cardId"]))
+    board = lambda p: " ".join(f"{name(b['card'])}{b['attack']}/{b['maxDefense'] - b['damage']}" if b["type"] != "amulet" else f"[{name(b['card'])}]" for b in p["board"])
+    for t, (me, foe) in last.items():
+        print(f"  {t}T 体力{me['life']}-{foe['life']} 余りPP{me['pp']} EP{me['ep']} SEP{me['sep']} 手札({', '.join(name(h['card']) for h in me.get('hand') or [])}) 自分の場({board(me)}) 相手の場({board(foe)})")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("log")
     ap.add_argument("agent", type=int)
     ap.add_argument("--states", type=Path, default=Path("/tmp/s11_states"))
     ap.add_argument("--moves")
+    ap.add_argument("--ends", action="store_true", help="負けた対局の、自分の各ターンの終わりの局面を出す（run_lap.sh が残した state が要る）")
     x = ap.parse_args()
     x.states.mkdir(parents=True, exist_ok=True)
     text = Path(x.log).read_text(encoding="utf-8")
@@ -82,6 +96,8 @@ def main():
         print(f"{'○' if outcome == 'win' else '×'} {'先' if seat == 0 else '後'} {class_of(foe)} {opp}({rating}) {turns}T 体力{me['life']}-{foe['life']} {gid[:8]}")
         if x.moves and gid.startswith(x.moves):
             show_moves(s)
+        if x.ends and outcome != "win":
+            show_ends(gid, Path(x.log).parent / "states")
     print(f"{wins}勝{len(ends) - wins}敗")
     print("新カードの使用:", {NAMES.get(k, k): v for k, v in used.most_common()})
     wrong = collections.defaultdict(list)

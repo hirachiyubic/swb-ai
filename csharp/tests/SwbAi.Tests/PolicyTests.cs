@@ -185,6 +185,25 @@ public class TeacherTests
         Assert.Equal(granted, unit.ContainsKey("attack_ability_granted"));
     }
 
+    [Fact]
+    public void LiveSpec_CountsFollowersPlayedAfterGabriel()
+    {
+        // ガブリエルは自分のあとに出したフォロワーの枚数で効果が変わる。前のターンの分も履歴から数えて渡す（スペルと自分自身は数えない）
+        var s = JsonSerializer.Deserialize<GameStateResponse>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "arena_state_sim.json")), ArenaJson.Options)!;
+        var me = s.YourSeat == 0 ? s.Battle.First : s.Battle.Second;
+        me.Board = [new BoardCard { Card = new CardRef { CardId = 11104120 }, Attack = 3, MaxDefense = 3 }];
+        s.ActionHistory = new[] { 11122120, 11104120, 11122120, 11123310, 11122110 }.Select(id => new ActionHistoryEntry
+            { Seat = s.YourSeat, PlayerTurnCount = me.TurnCount, ActionType = "move", MoveKind = "Play", Card = new CardRef { CardId = id } }).ToList();
+        var node = LiveSpecBuilder.BuildNode(s, Cards);
+        Assert.Equal(2, (int)node["me"]!["board"]![0]!["listeners"]![0]!["activations"]!);
+        try { SwbNative.EnsureLoaded(); }
+        catch (DllNotFoundException) { return; }
+        using var env = new SwbNative.Env(node.ToJsonString());
+        var back = env.View(0).GetProperty("me").GetProperty("board")[0].GetProperty("listeners")[0];
+        Assert.Equal(2, back.GetProperty("activations").GetInt32());
+    }
+
     [Theory]
     [InlineData(5, false, true)]
     [InlineData(6, false, false)]
@@ -196,7 +215,8 @@ public class TeacherTests
             new Side(20, 0, 8, 0, 0, false, [new Unit(0, 10001110, false, 5, 5, 5, Kw.None)], 3, 10), []);
         ArenaCandidate[] pool = [new(new Candidate(ActKind.Play), new LegalAction()), new(new Candidate(ActKind.EndTurn), new LegalAction())];
         Assert.Equal(expected, ArenaTeacherBot.GivesUp(view, pool));
-        Assert.False(ArenaTeacherBot.GivesUp(view, pool[1..]));
+        Assert.True(ArenaTeacherBot.GivesUp(view, pool, hopeless: true));
+        Assert.False(ArenaTeacherBot.GivesUp(view, pool[1..], hopeless: true));
     }
 
     [Fact]

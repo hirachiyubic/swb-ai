@@ -69,6 +69,11 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     private string _lastLethalTurn = "";
     private ulong _lethalFound;
     private string _unknownGame = "";
+    // 直前の探索で、手番を終える手の評価が負け確定に近かったか
+    private bool _hopeless;
+    private const float Hopeless = -0.95f;
+    /// <summary>札を出す手が、何も出さずに終える手よりこれだけ低くても出す。実戦で見つかった無駄なパスの差は 0.005 と 0 だった。</summary>
+    private const float PassMargin = 0.02f;
     // 直前の自分の手と、その後の局面の予測（Forecast で実際と比べて記録する）
     private (string Turn, string Move, string Expected)? _forecast;
     public IReadOnlyList<int>? PlannedChoices { get; private set; }
@@ -96,7 +101,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
                     if (i >= 0)
                     {
                         SearchMoves++;
-                        if (pool[i].Candidate.Kind == ActKind.EndTurn && GivesUp(view, pool))
+                        if (pool[i].Candidate.Kind == ActKind.EndTurn && GivesUp(view, pool, _hopeless))
                         {
                             // どの手順でも次に負けると読むと、探索はどれも同じ点と見て何も出さずに終える。相手が見落とすかもしれないので、出せる札は出す
                             int k = _fallback.Choose(view, pool.Select(p => p.Candidate).ToList());
@@ -134,10 +139,12 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         return _fallback.Choose(view, pool.Select(p => p.Candidate).ToList());
     }
 
-    /// <summary>守護がなく、相手の場の攻撃力だけで倒されるのに、出せる札を残して手番を終えようとしているか。</summary>
-    public static bool GivesUp(GameView view, IReadOnlyList<ArenaCandidate> pool) =>
-        !view.Me.HasGuard
-        && view.Opp.Board.Where(u => !u.IsAmulet).Sum(u => u.Attack) >= view.Me.Life
+    /// <summary>
+    /// 負けが見えているのに、出せる札を残して手番を終えようとしているか。負けと見るのは、探索がどの手順でも負けと読んだとき（hopeless）か、
+    /// 守護がなく相手の場の攻撃力だけで倒されるとき。
+    /// </summary>
+    public static bool GivesUp(GameView view, IReadOnlyList<ArenaCandidate> pool, bool hopeless = false) =>
+        (hopeless || (!view.Me.HasGuard && view.Opp.Board.Where(u => !u.IsAmulet).Sum(u => u.Attack) >= view.Me.Life))
         && pool.Any(p => p.Candidate.Kind is ActKind.Play or ActKind.PlayEnhanced or ActKind.PlayAccelerate or ActKind.PlayCrystallize);
 
     private int Search(GameStateResponse state, IReadOnlyList<ArenaCandidate> pool, LiveSpecBuilder.Options opt)
@@ -181,6 +188,23 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         }
         var acts = env.Actions();
         var chosen = acts.FirstOrDefault(x => x.Action == a) ?? throw new SwbNativeException($"探索の手 {a} が合法手にありません");
+        _hopeless = false;
+        if (chosen.Desc.GetProperty("type").GetString() == "end_turn")
+        {
+            var q = _teacher.LastValues();
+            if (q.TryGetValue(a, out float end))
+            {
+                _hopeless = end <= Hopeless;
+                // 札を出してもほぼ同じ評価なら、PP を余らせて終えずに出す（評価の誤差で何も出さないターンができるのを防ぐ）
+                var play = acts.Where(x => x.Desc.GetProperty("type").GetString() is "play" or "play_special" && q.ContainsKey(x.Action)).MaxBy(x => q[x.Action]);
+                if (!_hopeless && play is not null && q[play.Action] >= end - PassMargin)
+                {
+                    _log($"  PP を残して終える手（{end:F3}）とほぼ同じ評価なので、札を出します（{q[play.Action]:F3}）");
+                    chosen = play;
+                    a = play.Action;
+                }
+            }
+        }
         // エクストラPP は AiRENA では自動で使われるので送らない。swb-core 側で使ってから次の手を選び直す
         for (int k = 0; k < 2 && chosen.Desc.GetProperty("type").GetString() == "use_extra_pp"; k++)
         {

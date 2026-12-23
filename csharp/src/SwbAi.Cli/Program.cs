@@ -163,6 +163,17 @@ try
             return 0;
         }
 
+        case "specs":
+        {
+            // --state-dir で残した state（1行1手番）を、swb-core に渡す LiveSpec に直して1行ずつ出す（振り返り用）
+            foreach (var line in File.ReadLines(opts.Get("states", "states.jsonl")))
+            {
+                var st = System.Text.Json.JsonSerializer.Deserialize<GameStateResponse>(line, ArenaJson.Options)!;
+                if (st.Status != "finished") Console.WriteLine(LiveSpecBuilder.Build(st, cards));
+            }
+            return 0;
+        }
+
         case "bench-memory":
         {
             // 探索 Bot を LiveSpec の列（1行1局面）で繰り返し動かし、メモリの増え方を見る診断用

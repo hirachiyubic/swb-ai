@@ -119,7 +119,7 @@ public static class LiveSpecBuilder
         }
 
         AddFusions(d, fused, handIds, isMe ? p.Hand : null, p.TurnCount);
-        d["board"] = Board(p, cards, GrantedAttackers(s.ActionHistory, seat));
+        d["board"] = Board(p, cards, GrantedAttackers(s.ActionHistory, seat), GabrielCounts(s.ActionHistory, seat, cards));
         if (o.Crests) AddCrests(d, p);
 
         // プレイ履歴: actionHistory があればプレイ順とターン、なければ publicSpent（順不同）
@@ -298,11 +298,29 @@ public static class LiveSpecBuilder
         (history ?? []).Where(e => e.Seat == seat && e.Card?.CardId == Albert && e.MoveKind is ("Play" or "PlayEnhanced"))
             .Select(e => e.MoveKind == "PlayEnhanced").ToList();
 
-    private static JsonArray Board(PlayerState p, CardDb cards, List<bool> albertPlays)
+    /// <summary>慈憐の祝福・ガブリエル。場にある間、ほかのフォロワーを出した1〜3枚目で、突進、守護とバリア、+3/+3 を順に付ける。</summary>
+    private const int Gabriel = 11104120;
+
+    /// <summary>出した順のガブリエルが、これまでに何枚目まで数えたか（3 で終わり）。state には出ないので履歴から数える。</summary>
+    private static List<int> GabrielCounts(List<ActionHistoryEntry>? history, int seat, CardDb cards)
+    {
+        var counts = new List<int>();
+        foreach (var e in history ?? [])
+        {
+            if (e.Seat != seat || e.MoveKind is not ("Play" or "PlayEnhanced") || e.Card is not { } c) continue;
+            if (cards.Get(c.CardId) is not { Type: CardType.Follower }) continue;
+            for (int i = 0; i < counts.Count; i++) counts[i] = Math.Min(3, counts[i] + 1);
+            if (c.CardId == Gabriel) counts.Add(0);
+        }
+        return counts;
+    }
+
+    private static JsonArray Board(PlayerState p, CardDb cards, List<bool> albertPlays, List<int> gabrielCounts)
     {
         var board = new JsonArray();
         // 場に残っているのは新しく出したものからと見て、後ろから対応させる
         int alberts = p.Board.Count(b => b.Card.CardId == Albert), albert = 0;
+        int gabriels = p.Board.Count(b => b.Card.CardId == Gabriel), gabriel = 0;
         foreach (var b in p.Board)
         {
             if (b.Type == "amulet")
@@ -346,6 +364,12 @@ public static class LiveSpecBuilder
             {
                 int play = albertPlays.Count - alberts + albert++;
                 if (play >= 0 && albertPlays[play] && !b.AbilitiesLost) u["attack_ability_granted"] = true;
+            }
+            if (b.Card.CardId == Gabriel)
+            {
+                int play = gabrielCounts.Count - gabriels + gabriel++;
+                if (play >= 0 && gabrielCounts[play] > 0 && !b.AbilitiesLost)
+                    u["listeners"] = new JsonArray(new JsonObject { ["definition_index"] = 0, ["activations"] = gabrielCounts[play] });
             }
             if (b.AbilitiesLost) u["printed_abilities_removed"] = true;
             if (b.LastWordLost) u["last_words_removed"] = true;
