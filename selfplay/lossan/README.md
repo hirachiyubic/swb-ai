@@ -51,3 +51,5 @@ Colab の1時間（1,950 更新、566 万局）で、固定した BOT2 への勝
 ## 第11弾の棋譜（2026-12-23 時点）
 
 終局後の `spectate` は 403 `prelaunch_rating_restricted`、ランキングも `restricted: true` で空。「ゲーム本編稼働開始前のため」とある。本編の第11弾は 12月24日。
+
+第10弾の棋譜も、第11弾への切り替えのあとはほとんど 409（`replay_incompatible_rules_version`）で取り直せない。手元の 15,128 局を `/mnt/project-files/replays_s10/top_replays_s10_20261223.tar` に保存した。第11弾もルールの更新で消えうるので、`selfplay/partner/collect.py` でこまめに集める。
