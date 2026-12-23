@@ -985,6 +985,20 @@ pub unsafe extern "C" fn swb_game_new(
     })
 }
 
+/// 手番側から見える情報だけの局面の伏せ札を、t の推定（登録デッキ）で seed ごとに埋めた局面を新しく作る。
+/// 実戦の局面から続きを打つためのもの。失敗で null。`swb_env_free` で解放。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_sample(t: *mut TeacherHandle, env: *const Env, seed: u64) -> *mut Env {
+    guarded(std::ptr::null_mut(), || {
+        let t = t.as_ref().ok_or("null teacher")?;
+        let env = env.as_ref().ok_or("null env")?;
+        let mut rng = swb_core::search::rng::Rng::new(seed);
+        let world = swb_core::search::determinize::determinize(env, env.decision_player(), &t.belief, &mut rng)
+            .map_err(|e| format!("determinize: {e:?}"))?;
+        Ok(Box::into_raw(Box::new(world)))
+    })
+}
+
 /// 局面の状態。0: p0 の番、1: p1 の番、2: p0 の勝ち、3: p1 の勝ち、4: 引き分けか打ち切り。失敗で -1。
 #[no_mangle]
 pub unsafe extern "C" fn swb_env_status(env: *mut Env) -> i32 {
