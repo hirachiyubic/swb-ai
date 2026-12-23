@@ -358,7 +358,7 @@ public static partial class SwbNative
             int* a = stackalloc int[ActionSize];
             float* q = stackalloc float[ActionSize];
             int n;
-            lock (Gate) n = swb_heacher_last_q(_t, a, q, ActionSize);
+            lock (Gate) n = swb_teacher_last_q(_h, a, q, ActionSize);
             var d = new Dictionary<int, float>();
             for (int i = 0; i < n; i++) d[a[i]] = q[i];
             return d;
