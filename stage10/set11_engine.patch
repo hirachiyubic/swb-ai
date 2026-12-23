@@ -1,0 +1,1177 @@
+diff --git a/src/engine/attack.rs b/src/engine/attack.rs
+index ac9cbac..684012e 100644
+--- a/src/engine/attack.rs
++++ b/src/engine/attack.rs
+@@ -48,7 +48,7 @@ impl Engine {
+     }
+ 
+     pub fn unit_ignores_ward(&self, u: &Unit) -> bool {
+-        !u.printed_abilities_removed && u.definition.passive.ignores_ward
++        u.ignores_ward_granted || (!u.printed_abilities_removed && u.definition.passive.ignores_ward)
+     }
+ 
+     fn unit_present(&self, pi: i64, id: i64, oid: u64) -> bool {
+diff --git a/src/engine/combat.rs b/src/engine/combat.rs
+index 9f8a8fd..69e031c 100644
+--- a/src/engine/combat.rs
++++ b/src/engine/combat.rs
+@@ -510,6 +510,9 @@ impl Engine {
+         }
+         let actual = modified.min(health_before);
+         self.pm(pi).health -= actual;
++        if actual > 0 {
++            self.pm(pi).leader_damaged_this_turn += 1;
++        }
+         let mut ev = GameEvent::new(EventType::DamageApplied, controller);
+         ev.amount = actual;
+         ev.metadata = dict! {
+diff --git a/src/engine/draw.rs b/src/engine/draw.rs
+index aa052bd..c912e79 100644
+--- a/src/engine/draw.rs
++++ b/src/engine/draw.rs
+@@ -63,7 +63,17 @@ impl Engine {
+     }
+ 
+     pub fn draw_filtered(&mut self, pi: i64, df: Option<&DeckFilter>, excluded: &[Str]) -> Option<BoundTargetSnapshot> {
+-        let cands: Vec<usize> = self
++        self.draw_filtered_by(pi, df, excluded, None)
++    }
++
++    pub(in crate::engine) fn draw_filtered_by(
++        &mut self,
++        pi: i64,
++        df: Option<&DeckFilter>,
++        excluded: &[Str],
++        extreme: Option<CandidateExtreme>,
++    ) -> Option<BoundTargetSnapshot> {
++        let mut cands: Vec<usize> = self
+             .p(pi)
+             .deck
+             .iter()
+@@ -71,6 +81,11 @@ impl Engine {
+             .filter(|(_, c)| !excluded.contains(&c.card.name) && df.is_none_or(|f| deck_filter_matches_entry(f, c)))
+             .map(|(i, _)| i)
+             .collect();
++        if extreme == Some(CandidateExtreme::HighestCost) {
++            let deck = &self.p(pi).deck;
++            let highest = cands.iter().map(|&i| deck[i].cost()).max();
++            cands.retain(|&i| Some(deck[i].cost()) == highest);
++        }
+         if cands.is_empty() {
+             return None;
+         }
+diff --git a/src/engine/effects/evaluation.rs b/src/engine/effects/evaluation.rs
+index 7397035..c5a0623 100644
+--- a/src/engine/effects/evaluation.rs
++++ b/src/engine/effects/evaluation.rs
+@@ -101,6 +101,7 @@ impl Engine {
+         c.distributed_value = f.distributed_value;
+         c.listener_activation_count = f.listener_activation_count;
+         c.event_source_entity_id = f.event_source_entity_id;
++        c.emblem_entity_id = f.emblem_activation_entity_id;
+         c.event_source_base_cost = f.event_source_base_cost;
+         c.source_snapshot = f.source_snapshot.as_ref();
+         c.attack_target_entity_id = f.attack_target_entity_id;
+diff --git a/src/engine/emblems.rs b/src/engine/emblems.rs
+index 009181b..eeef77d 100644
+--- a/src/engine/emblems.rs
++++ b/src/engine/emblems.rs
+@@ -24,6 +24,7 @@ impl Engine {
+             EventType::LeaderHealed => Some("leader_healed"),
+             EventType::AmuletActivated => Some("amulet_activated"),
+             EventType::AttackDeclared => Some("attack_declared"),
++            EventType::DamageApplied if Self::damaged_leader(ev).is_some() => Some("leader_damaged"),
+             _ => None,
+         };
+         if ev.etype == EventType::FollowerSuperEvolved && Self::event_counts_as_evolution(ev) {
+@@ -32,6 +33,12 @@ impl Engine {
+         t
+     }
+ 
++    /// Damage belongs to its dealer, while a crest that reacts to a hurt
++    /// leader is scoped to the seat that lost health.
++    pub(in crate::engine) fn damaged_leader(ev: &GameEvent) -> Option<i64> {
++        (ev.etype == EventType::DamageApplied && ev.amount > 0).then(|| ev.metadata.int("target_player")).flatten()
++    }
++
+     fn check_emblem_trigger_scope(
+         &self,
+         pi: i64,
+@@ -225,6 +232,7 @@ impl Engine {
+             let mut c = self.ectx(controller);
+             c.source_entity_id = sid;
+             c.listener_activation_count = activation_count;
++            c.emblem_entity_id = emblem_eid;
+             evaluate_conditions_without_target(&op.conditions, &c)
+         };
+         if op.kind == EffectKind::Conditional {
+diff --git a/src/engine/events.rs b/src/engine/events.rs
+index c3aea86..175dcc3 100644
+--- a/src/engine/events.rs
++++ b/src/engine/events.rs
+@@ -201,7 +201,7 @@ impl Engine {
+                     if let Some(trigger) = Self::emblem_trigger_for_event(ev) {
+                         self.dispatch_emblem_triggers(
+                             trigger,
+-                            Some(ev.player_index),
++                            Some(Self::damaged_leader(ev).unwrap_or(ev.player_index)),
+                             ev.source_id,
+                             Some(&ev.metadata),
+                             ev.emblem_sources.as_deref(),
+diff --git a/src/engine/operations/copy.rs b/src/engine/operations/copy.rs
+index 4feef28..3e05bf6 100644
+--- a/src/engine/operations/copy.rs
++++ b/src/engine/operations/copy.rs
+@@ -89,6 +89,8 @@ impl Engine {
+         u.granted_last_words = src.granted_last_words.clone();
+         u.random_choice_history = src.random_choice_history.clone();
+         u.effect_destroy_immunity = src.effect_destroy_immunity;
++        u.ignores_ward_granted = src.ignores_ward_granted;
++        u.attack_ability_granted = src.attack_ability_granted;
+         u.barrier_charges = src.barrier_charges;
+         u.ambush_active = src.ambush_active;
+         u.attacks_remaining = u.attacks_per_turn();
+diff --git a/src/engine/operations/creation.rs b/src/engine/operations/creation.rs
+index 22e3140..bc69169 100644
+--- a/src/engine/operations/creation.rs
++++ b/src/engine/operations/creation.rs
+@@ -14,7 +14,8 @@ impl Engine {
+             None => return Err(EngineError::invariant(format!("Card {cid} not found for ADD_CARD"))),
+             Some(d) => d,
+         };
+-        let controller = self.fr(fid)?.controller;
++        let source = self.fr(fid)?.controller;
++        let controller = if effect.target == TargetKind::EnemyLeader { 1 - source } else { source };
+         let origin = origin_for_added_card(def);
+         let token = def.is_token() || origin == CardOrigin::Token;
+         if self.p(controller).hand.len() >= self.cfg.max_hand {
+diff --git a/src/engine/operations/draw.rs b/src/engine/operations/draw.rs
+index ea12cd0..4a7df76 100644
+--- a/src/engine/operations/draw.rs
++++ b/src/engine/operations/draw.rs
+@@ -36,7 +36,7 @@ impl Engine {
+         let mut names: Vec<Str> = vec![];
+         for _ in 0..effect.amount.max(0) {
+             let excluded: Vec<Str> = if effect.distinct_card_names { names.clone() } else { vec![] };
+-            if let Some(s) = self.draw_filtered(dp, effect.deck_filter.as_ref(), &excluded) {
++            if let Some(s) = self.draw_filtered_by(dp, effect.deck_filter.as_ref(), &excluded, effect.candidate_extreme) {
+                 if !names.contains(&s.card_name) {
+                     names.push(s.card_name.clone());
+                 }
+diff --git a/src/engine/operations/grants.rs b/src/engine/operations/grants.rs
+index 5fadd1c..607face 100644
+--- a/src/engine/operations/grants.rs
++++ b/src/engine/operations/grants.rs
+@@ -75,6 +75,26 @@ impl Engine {
+         Ok(())
+     }
+ 
++    pub(super) fn execute_grant_attack_rule(&mut self, effect: &OpRef, fid: u64, target_id: Option<i64>) -> RuleResult {
++        let id = match target_id {
++            Some(id) => Some(id),
++            None => self.fr(fid)?.source_entity_id,
++        };
++        let Some(id) = id.filter(|&id| self.try_find_board_entity(id).is_some_and(BoardCard::is_unit)) else {
++            return Ok(());
++        };
++        let ignores_ward = effect.kind == EffectKind::GrantIgnoresWard;
++        let u = self.find_unit_mut(id)?;
++        if ignores_ward {
++            u.ignores_ward_granted = true;
++        } else {
++            u.attack_ability_granted = true;
++        }
++        let cid = u.definition.card_id;
++        self.ability_granted(fid, id, cid, if ignores_ward { "ignores_ward" } else { "attack" }, "board")?;
++        Ok(())
++    }
++
+     pub(super) fn execute_replay_source_fanfare(&mut self, fid: u64, target_id: Option<i64>) -> RuleResult {
+         let e = self.find_board_entity(target_id)?;
+         let f = self.fr(fid)?.clone();
+diff --git a/src/engine/operations/mod.rs b/src/engine/operations/mod.rs
+index 2194f9e..3312c34 100644
+--- a/src/engine/operations/mod.rs
++++ b/src/engine/operations/mod.rs
+@@ -95,6 +95,7 @@ impl Engine {
+             K::AddRandomKeywords => self.execute_add_random_keywords(effect, fid, target_id)?,
+             K::GrantLastWords => self.execute_grant_last_words(effect, fid, target_id)?,
+             K::GrantEffectDestroyImmunity => self.execute_grant_effect_destroy_immunity(fid, target_id)?,
++            K::GrantIgnoresWard | K::GrantAttackAbility => self.execute_grant_attack_rule(effect, fid, target_id)?,
+             K::RemoveKeyword => self.execute_keyword_change(effect, fid, target_id, false)?,
+             K::RemoveAllAbilities => self.execute_remove_all_abilities(fid, target_id)?,
+             K::RemoveLastWords => self.execute_remove_last_words(fid, target_id)?,
+diff --git a/src/engine/turns.rs b/src/engine/turns.rs
+index 52f4a9e..edfd101 100644
+--- a/src/engine/turns.rs
++++ b/src/engine/turns.rs
+@@ -171,6 +171,9 @@ impl Engine {
+         p.follower_leader_attacks_this_turn = 0;
+         p.mana = p.mana.min(p.max_mana);
+         p.extra_pp_active_turn = None;
++        for player in [pi, 1 - pi] {
++            self.pm(player).leader_damaged_this_turn = 0;
++        }
+         self.state.advance_turn(pi)?;
+         Ok(())
+     }
+diff --git a/src/eval.rs b/src/eval.rs
+index 07b2fcd..c0f830a 100644
+--- a/src/eval.rs
++++ b/src/eval.rs
+@@ -30,6 +30,8 @@ pub struct EvalContext<'a> {
+     pub distributed_value: i64,
+     pub listener_activation_count: i64,
+     pub event_source_entity_id: Option<i64>,
++    /// The crest whose trigger is resolving.
++    pub emblem_entity_id: Option<i64>,
+     pub event_source_base_cost: Option<i64>,
+     pub source_snapshot: Option<&'a SourceStateSnapshot>,
+     pub target_snapshot: Option<&'a BoundTargetSnapshot>,
+@@ -65,6 +67,7 @@ impl<'a> EvalContext<'a> {
+             distributed_value: 0,
+             listener_activation_count: 0,
+             event_source_entity_id: None,
++            emblem_entity_id: None,
+             event_source_base_cost: None,
+             source_snapshot: None,
+             target_snapshot: None,
+diff --git a/src/eval/conditions.rs b/src/eval/conditions.rs
+index 08587d5..49fe8f3 100644
+--- a/src/eval/conditions.rs
++++ b/src/eval/conditions.rs
+@@ -214,6 +214,7 @@ pub fn evaluate_condition(cond: &Condition, ctx: Option<&EvalContext>) -> bool {
+                 p.board.iter().any(|e| Some(e.entity_id()) != ctx.event_source_entity_id && e.effective_base_cost() == c)
+             }),
+         },
++        C::SourceAttackAbilityGranted => source_unit.is_some_and(|u| u.attack_ability_granted),
+         C::TargetHasLastWords => target.is_some_and(entity_has_last_words),
+         C::Compare => {
+             let left = evaluate_expression(cond.left.as_deref(), Some(ctx));
+diff --git a/src/eval/expressions.rs b/src/eval/expressions.rs
+index 82a5364..1571d52 100644
+--- a/src/eval/expressions.rs
++++ b/src/eval/expressions.rs
+@@ -140,6 +140,19 @@ pub fn evaluate_expression(expr: Option<&ValueExpression>, ctx: Option<&EvalCont
+         E::ControllerEnteredFollowerDistinctCount => distinct_entered_follower_count(ctx, expr.card_filter.as_ref()),
+         E::ControllerEnteredFollowerCount => entered_follower_count(ctx, expr.card_filter.as_ref()),
+         E::DistributedValue => ctx.distributed_value,
++        E::ControllerHealth => ctx.health_override.unwrap_or(player.health),
++        E::OpponentHealth => opponent.health,
++        E::ControllerDeckCount => player
++            .deck
++            .iter()
++            .filter(|c| expr.card_filter.as_ref().is_none_or(|f| hand_filter_matches_card(f, c.card)))
++            .count() as i64,
++        E::ControllerLeaderDamagedThisTurn => player.leader_damaged_this_turn,
++        E::EmblemCountdown => ctx
++            .emblem_entity_id
++            .and_then(|id| player.emblems.iter().find(|e| e.entity_id == id))
++            .and_then(|e| e.countdown)
++            .unwrap_or(0),
+         _ => unreachable!(),
+     }
+ }
+diff --git a/src/fingerprint/cards.rs b/src/fingerprint/cards.rs
+index b634dbe..407e779 100644
+--- a/src/fingerprint/cards.rs
++++ b/src/fingerprint/cards.rs
+@@ -213,6 +213,9 @@ pub fn board_fp(e: &BoardCard) -> Value {
+             ins(&mut m, "last_words_removed", json!(u.last_words_removed));
+             ins(&mut m, "granted_last_words", ops_list(&u.granted_last_words));
+             ins(&mut m, "effect_destroy_immunity", json!(u.effect_destroy_immunity));
++            if u.ignores_ward_granted || u.attack_ability_granted {
++                ins(&mut m, "attack_grants", json!([u.ignores_ward_granted, u.attack_ability_granted]));
++            }
+             ins(&mut m, "turn_end_destroy_timings", timings(u.turn_end_destroy_timings));
+             ins(&mut m, "turn_end_banish_timings", timings(u.turn_end_banish_timings));
+             ins(
+diff --git a/src/fingerprint/players.rs b/src/fingerprint/players.rs
+index 90b6feb..3bbeb80 100644
+--- a/src/fingerprint/players.rs
++++ b/src/fingerprint/players.rs
+@@ -284,6 +284,9 @@ pub(super) fn player_fp(e: &Engine, p: &PlayerState) -> Value {
+             json!([p.follower_leader_attacks_this_turn, p.follower_leader_attacks_last_turn]),
+         );
+     }
++    if p.leader_damaged_this_turn != 0 {
++        m.as_object_mut().unwrap().insert("leader_damaged_this_turn".into(), json!(p.leader_damaged_this_turn));
++    }
+     let _ = e;
+     m
+ }
+diff --git a/src/search/hash.rs b/src/search/hash.rs
+index 9c18468..d362517 100644
+--- a/src/search/hash.rs
++++ b/src/search/hash.rs
+@@ -329,6 +329,9 @@ fn key(env: &Env, viewer: Option<i64>) -> u64 {
+         p.follower_attacks_this_turn.hash(&mut h);
+         p.follower_leader_attacks_this_turn.hash(&mut h);
+         p.follower_leader_attacks_last_turn.hash(&mut h);
++        if p.leader_damaged_this_turn != 0 {
++            ("leader_damaged", p.leader_damaged_this_turn).hash(&mut h);
++        }
+         p.shadows.hash(&mut h);
+         p.cooperation.hash(&mut h);
+         p.cards_played_this_turn.hash(&mut h);
+@@ -486,6 +489,9 @@ fn key(env: &Env, viewer: Option<i64>) -> u64 {
+                     (u.forces_enemy_ability_target(), u.cannot_be_enemy_targeted()).hash(&mut h);
+                     (u.printed_abilities_removed, u.last_words_removed, u.effect_destroy_immunity).hash(&mut h);
+                     (u.turn_end_destroy_timings, u.turn_end_banish_timings).hash(&mut h);
++                    if u.ignores_ward_granted || u.attack_ability_granted {
++                        ("attack_grants", u.ignores_ward_granted, u.attack_ability_granted).hash(&mut h);
++                    }
+                     u.random_choice_history.hash(&mut h);
+                     u.granted_turn_end_abilities.len().hash(&mut h);
+                     for g in &u.granted_turn_end_abilities {
+diff --git a/src/search/live/board.rs b/src/search/live/board.rs
+index 99d12c9..4e4c4cc 100644
+--- a/src/search/live/board.rs
++++ b/src/search/live/board.rs
+@@ -15,6 +15,8 @@ pub(in crate::search) fn make_unit(env: &mut Env, u: &LiveUnit) -> Result<BoardC
+         unit.remove_all_abilities();
+     }
+     unit.effect_destroy_immunity = u.effect_destroy_immunity;
++    unit.ignores_ward_granted = u.ignores_ward_granted;
++    unit.attack_ability_granted = u.attack_ability_granted;
+     let max_hp = u.max_hp.unwrap_or(u.hp).max(u.hp).max(1);
+     unit.attack = u.atk.max(0);
+     unit.base_attack = u.atk.max(0);
+@@ -233,6 +235,8 @@ pub(super) fn view_board(b: &BoardCard, st: &GameState, viewer: i64, own: bool)
+                 printed_abilities_removed: u.printed_abilities_removed,
+                 reanimated: u.origin == CardOrigin::Reanimated,
+                 effect_destroy_immunity: u.effect_destroy_immunity,
++                ignores_ward_granted: u.ignores_ward_granted,
++                attack_ability_granted: u.attack_ability_granted,
+                 kw: rt_names_sorted(u.effective_rt() & !initial_rt).into_iter().map(String::from).collect(),
+                 kw_removed: rt_names_sorted(initial_rt & !u.effective_rt()).into_iter().map(String::from).collect(),
+                 barrier: Some(u.barrier_charges),
+diff --git a/src/search/live/project.rs b/src/search/live/project.rs
+index 65f8a05..bcdcd05 100644
+--- a/src/search/live/project.rs
++++ b/src/search/live/project.rs
+@@ -282,6 +282,7 @@ pub fn view(env: &Env, viewer: i64, seed: u64) -> Result<LiveSpec, EngineError>
+             cooperation: (p.cooperation > 0).then_some(p.cooperation),
+             follower_leader_attacks_last_turn: p.follower_leader_attacks_last_turn,
+             follower_leader_attacks_this_turn: p.follower_leader_attacks_this_turn,
++            leader_damaged_this_turn: p.leader_damaged_this_turn,
+             banished_hidden: p.banished.len().saturating_sub(banished.len()) as i64,
+             banished,
+             board: p.board.iter().map(|b| view_board(b, &env.core.state, viewer, me)).collect(),
+diff --git a/src/search/live/restore.rs b/src/search/live/restore.rs
+index 61b5665..d1d7db6 100644
+--- a/src/search/live/restore.rs
++++ b/src/search/live/restore.rs
+@@ -109,6 +109,7 @@ pub(super) fn apply_side(env: &mut Env, pi: i64, s: &LiveSide, viewer: bool, tur
+     p.attackers_this_turn = ids(&s.attackers_this_turn)?;
+     p.follower_attacks_this_turn = p.attackers_this_turn.len() as i64;
+     p.follower_leader_attacks_this_turn = s.follower_leader_attacks_this_turn;
++    p.leader_damaged_this_turn = s.leader_damaged_this_turn;
+     p.amulets_activated_this_turn = ids(&s.amulets_activated_this_turn)?;
+     p.shadows = s.shadows;
+     if let Some(v) = s.extra_pp_available {
+diff --git a/src/search/live/schema.rs b/src/search/live/schema.rs
+index 2a1693a..38f9075 100644
+--- a/src/search/live/schema.rs
++++ b/src/search/live/schema.rs
+@@ -80,6 +80,10 @@ pub struct LiveUnit {
+     pub reanimated: bool,
+     #[serde(default, skip_serializing_if = "is_false")]
+     pub effect_destroy_immunity: bool,
++    #[serde(default, skip_serializing_if = "is_false")]
++    pub ignores_ward_granted: bool,
++    #[serde(default, skip_serializing_if = "is_false")]
++    pub attack_ability_granted: bool,
+     /// Runtime keywords beyond the printed ones (granted by effects).
+     #[serde(default)]
+     pub kw: Vec<String>,
+@@ -476,6 +480,8 @@ pub struct LiveSide {
+     pub follower_leader_attacks_last_turn: i64,
+     #[serde(default, skip_serializing_if = "is_zero")]
+     pub follower_leader_attacks_this_turn: i64,
++    #[serde(default, skip_serializing_if = "is_zero")]
++    pub leader_damaged_this_turn: i64,
+     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+     pub banished: Vec<i64>,
+     #[serde(default, skip_serializing_if = "is_zero")]
+diff --git a/src/state/player.rs b/src/state/player.rs
+index a0e3b24..69d0e2d 100644
+--- a/src/state/player.rs
++++ b/src/state/player.rs
+@@ -38,6 +38,8 @@ pub struct PlayerState {
+     pub amulets_activated_this_turn: Vec<Card>,
+     pub follower_leader_attacks_this_turn: i64,
+     pub follower_leader_attacks_last_turn: i64,
++    /// Times this leader lost health since the current turn began.
++    pub leader_damaged_this_turn: i64,
+     /// Cards played this match (not fingerprinted upstream).
+     pub plays: PlayHistory,
+     /// Public evidence for deck inference, kept independently of private zone changes.
+@@ -162,6 +164,7 @@ impl PlayerState {
+             amulets_activated_this_turn: vec![],
+             follower_leader_attacks_this_turn: 0,
+             follower_leader_attacks_last_turn: 0,
++            leader_damaged_this_turn: 0,
+             plays: PlayHistory::default(),
+             revealed_cards: Default::default(),
+             deck_changes: Default::default(),
+diff --git a/src/state/unit.rs b/src/state/unit.rs
+index d320bb6..3b16d40 100644
+--- a/src/state/unit.rs
++++ b/src/state/unit.rs
+@@ -51,6 +51,10 @@ pub struct Unit {
+     pub granted_last_words: Vec<Ops>,
+     pub random_choice_history: Vec<(Str, Vec<i64>)>,
+     pub effect_destroy_immunity: bool,
++    /// Granted "can attack ignoring Ward".
++    pub ignores_ward_granted: bool,
++    /// The Attack ability gained from an enhanced play is active.
++    pub attack_ability_granted: bool,
+ }
+ 
+ impl Unit {
+@@ -113,6 +117,8 @@ impl Unit {
+             granted_last_words: vec![],
+             random_choice_history: vec![],
+             effect_destroy_immunity: false,
++            ignores_ward_granted: false,
++            attack_ability_granted: false,
+         })
+     }
+ 
+@@ -173,6 +179,8 @@ impl Unit {
+         self.granted_last_words.clear();
+         self.random_choice_history.clear();
+         self.effect_destroy_immunity = false;
++        self.ignores_ward_granted = false;
++        self.attack_ability_granted = false;
+         self.adjust_attack_capacity(old);
+         self.synchronize_keyword_state();
+     }
+diff --git a/src/targeting.rs b/src/targeting.rs
+index a1f36d0..a5ee0c6 100644
+--- a/src/targeting.rs
++++ b/src/targeting.rs
+@@ -91,6 +91,8 @@ fn effect_unit_only(kind: EffectKind) -> bool {
+             | AddRandomKeywords
+             | GrantLastWords
+             | GrantEffectDestroyImmunity
++            | GrantIgnoresWard
++            | GrantAttackAbility
+             | RemoveKeyword
+             | SetStats
+             | TransformBoardFromRandomOwnDeck
+diff --git a/src/types/operations.rs b/src/types/operations.rs
+index 309331c..9a91e64 100644
+--- a/src/types/operations.rs
++++ b/src/types/operations.rs
+@@ -44,6 +44,8 @@ str_enum!(EffectKind {
+     AddRandomKeywords = "add_random_keywords",
+     GrantLastWords = "grant_last_words",
+     GrantEffectDestroyImmunity = "grant_effect_destroy_immunity",
++    GrantIgnoresWard = "grant_ignores_ward",
++    GrantAttackAbility = "grant_attack_ability",
+     RemoveKeyword = "remove_keyword",
+     RemoveAllAbilities = "remove_all_abilities",
+     RemoveLastWords = "remove_last_words",
+@@ -115,6 +117,7 @@ str_enum!(CandidateExtreme {
+     HighestHealth = "highest_health",
+     LowestHealth = "lowest_health",
+     LowestCost = "lowest_cost",
++    HighestCost = "highest_cost",
+ });
+ 
+ str_enum!(EmptyDeckOutcome { Defeat = "defeat", Victory = "victory" });
+diff --git a/src/types/queries.rs b/src/types/queries.rs
+index 605ca80..1f64169 100644
+--- a/src/types/queries.rs
++++ b/src/types/queries.rs
+@@ -66,6 +66,7 @@ str_enum!(ConditionType {
+     ListenerActivationCountEquals = "listener_activation_count_equals",
+     Compare = "compare",
+     TargetHasLastWords = "target_has_last_words",
++    SourceAttackAbilityGranted = "source_attack_ability_granted",
+ });
+ 
+ str_enum!(ExprType {
+@@ -113,6 +114,11 @@ str_enum!(ExprType {
+     ControllerEnteredFollowerDistinctCount = "controller_entered_follower_distinct_count",
+     ControllerEnteredFollowerCount = "controller_entered_follower_count",
+     DistributedValue = "distributed_value",
++    ControllerHealth = "controller_health",
++    OpponentHealth = "opponent_health",
++    ControllerDeckCount = "controller_deck_count",
++    ControllerLeaderDamagedThisTurn = "controller_leader_damaged_this_turn",
++    EmblemCountdown = "emblem_countdown",
+ });
+ 
+ // ---------------------------------------------------------------- filters
+diff --git a/tests/set11.rs b/tests/set11.rs
+new file mode 100644
+index 0000000..3c72bcc
+--- /dev/null
++++ b/tests/set11.rs
+@@ -0,0 +1,663 @@
++//! 第11弾のカード。SWB_SET11_BUNDLE に set11_cards.py の出力を渡して実行する。
++//! 渡さないときは何も確かめずに終わる（元のデータには第11弾がない）。
++use swb_core::bundle::{bundle, load_bundle};
++use swb_core::engine::{Engine, GameConfig};
++use swb_core::state::{BoardCard, CardOrigin, Command, DeckEntry};
++
++const FILLER: i64 = 10002120; // 効果のない 7コスト 10/10
++const MAN: i64 = 90001120;
++const KNIGHT: i64 = 90001130;
++const WILD: i64 = 90001140;
++const DEER: i64 = 11161120;
++
++struct Duel(Engine);
++
++fn ready() -> bool {
++    let Ok(path) = std::env::var("SWB_SET11_BUNDLE") else { return false };
++    load_bundle(&path).unwrap();
++    true
++}
++
++impl Duel {
++    fn new(class: i64, hand: &[i64]) -> Duel {
++        Self::with_deck(class, hand, FILLER)
++    }
++    fn with_deck(class: i64, hand: &[i64], deck: i64) -> Duel {
++        let filler = bundle().card(deck).unwrap();
++        let cfg = GameConfig { starting_player: Some(0), enable_mulligan: false, ..GameConfig::official() };
++        let mut e = Engine::new(vec![filler; 40], vec![filler; 40], class, 2, 11, cfg);
++        e.reset(Some(11)).unwrap();
++        for player in [0, 1] {
++            let p = e.pm(player);
++            p.hand.clear();
++            p.mana = 10;
++            p.max_mana = 10;
++            p.turns_started = 10;
++            p.evolution_points = 2;
++            p.super_evolution_points = 2;
++        }
++        let mut d = Duel(e);
++        for &c in hand {
++            d.give(c);
++        }
++        d
++    }
++    fn give(&mut self, id: i64) {
++        self.0.append_hand_card(0, DeckEntry::plain(bundle().card(id).unwrap()), CardOrigin::Deck, None);
++    }
++    fn put(&mut self, owner: i64, id: i64) -> i64 {
++        let c = bundle().card(id).unwrap();
++        let uid = self.0.summon_follower_to_board(owner, c, "effect_summon", CardOrigin::Deck).unwrap();
++        self.0.settle().unwrap();
++        uid
++    }
++    /// 場にいて、もう攻撃できる状態にする。
++    fn ready(&mut self, owner: i64, id: i64) -> i64 {
++        let uid = self.put(owner, id);
++        let u = self.0.find_unit_mut(uid).unwrap();
++        u.summoned_this_turn = false;
++        u.can_attack = true;
++        u.rush_only = false;
++        uid
++    }
++    /// 選択は、名前が pick に合うもの、なければ先頭を選ぶ。
++    fn answer(&mut self, pick: &str) {
++        for _ in 0..20 {
++            let Some(c) = self.0.state.pending_choice() else { return };
++            let o = c.options.iter().find(|o| !pick.is_empty() && o.label.contains(pick)).unwrap_or(&c.options[0]);
++            let id = o.option_id.clone();
++            self.0.apply(&Command::Choose { player_index: 0, option_id: id }).unwrap();
++        }
++        panic!("choice does not finish");
++    }
++    fn play_as(&mut self, mode: &'static str) -> &mut Self {
++        self.play_pick(mode, "")
++    }
++    fn play_pick(&mut self, mode: &'static str, pick: &str) -> &mut Self {
++        // 払えるエンハンスのうち最も高いものしか選べないので、その分だけのPPにして使う。
++        let card = &self.0.p(0).hand[0];
++        let (id, cost, before) = (card.card_id(), card.current_cost(), self.0.p(0).mana);
++        let pay = match mode.strip_prefix("enhance_") {
++            Some(n) => n.parse().unwrap(),
++            None if bundle().modes_for(id).iter().any(|m| m.is_enhance()) => cost,
++            None => before,
++        };
++        self.0.pm(0).mana = pay;
++        self.0.apply(&Command::PlayCard { player_index: 0, hand_index: 0, mode_id: mode.into() }).unwrap();
++        self.0.pm(0).mana += before - pay;
++        self.answer(pick);
++        self
++    }
++    fn play(&mut self) -> &mut Self {
++        self.play_as("normal")
++    }
++    fn unit(&self, id: i64) -> i64 {
++        self.0.p(0).board.iter().find(|b| b.definition().card_id == id).unwrap_or_else(|| panic!("{id} is not on board")).entity_id()
++    }
++    fn evolve(&mut self, id: i64, sup: bool) -> &mut Self {
++        let unit = self.unit(id);
++        self.0.evolve_cmd(unit, sup).unwrap();
++        self.answer("");
++        self
++    }
++    fn attack(&mut self, id: i64, target: Option<i64>) -> &mut Self {
++        self.0.attack(id, target).unwrap();
++        self.answer("");
++        self
++    }
++    fn act(&mut self, id: i64) -> &mut Self {
++        let a = self.unit(id);
++        self.0.activate_amulet(a).unwrap();
++        self.answer("");
++        self
++    }
++    fn round(&mut self) -> &mut Self {
++        self.0.end_turn().unwrap();
++        self.0.end_turn().unwrap();
++        self
++    }
++    fn end(&mut self) -> &mut Self {
++        self.0.end_turn().unwrap();
++        self
++    }
++    fn board(&self, p: i64) -> Vec<(i64, i64, i64)> {
++        self.0.p(p).board.iter().map(|b| match b {
++            BoardCard::Unit(u) => (u.definition.card_id, u.attack, u.health),
++            BoardCard::Amulet(a) => (a.definition.card_id, -1, -1),
++        }).collect()
++    }
++    fn hand(&self, p: i64) -> Vec<i64> {
++        self.0.p(p).hand.iter().map(|c| c.card_id()).collect()
++    }
++    fn hp(&self, p: i64) -> i64 {
++        self.0.p(p).health
++    }
++    fn has(&self, id: i64, word: &str) -> bool {
++        self.0.find_unit(id).unwrap().has_keyword(word)
++    }
++    fn crests(&self) -> Vec<Option<i64>> {
++        self.0.p(0).emblems.iter().map(|e| e.countdown).collect()
++    }
++}
++
++#[test]
++fn neutral() {
++    if !ready() { return }
++    let mut d = Duel::with_deck(1, &[], 10001110); // 2コスト
++    let g = d.put(0, 11101110);
++    d.0.find_unit_mut(g).unwrap().set_stats(None, Some(1));
++    let foe = d.put(1, FILLER);
++    d.0.find_unit_mut(g).unwrap().can_attack = true;
++    d.0.find_unit_mut(g).unwrap().rush_only = true;
++    d.attack(g, Some(foe));
++    assert_eq!(d.hand(0), [10001110]);
++
++    let mut d = Duel::new(1, &[11101310, MAN]);
++    d.play();
++    let h = &d.0.p(0).hand[0];
++    assert_eq!(h.stat_modifiers.iter().map(|m| (m.attack_delta, m.health_delta)).collect::<Vec<_>>(), [(0, 2)]);
++
++    let mut d = Duel::new(1, &[11102110]);
++    d.play().evolve(11102110, false);
++    assert_eq!(d.board(0), [(11102110, 6, 6), (DEER, 2, 4), (DEER, 2, 4)]);
++    assert!(d.has(d.unit(DEER), "屏障"));
++
++    let mut d = Duel::new(1, &[11102310]);
++    d.play();
++    assert_eq!(d.hp(1), 19);
++
++    let mut d = Duel::new(1, &[11103110]);
++    d.put(1, FILLER);
++    d.play_as("enhance_5").evolve(11103110, false);
++    assert_eq!(d.board(1), [(FILLER, 10, 4)]);
++    assert_eq!(d.board(0).len(), 2);
++
++    let mut d = Duel::new(1, &[11103310, 11103310]);
++    d.play_pick("normal", "雪人").play_pick("normal", "纹章");
++    assert_eq!(d.board(0).len(), 2);
++    assert_eq!(d.crests(), [Some(4)]);
++    d.0.pm(0).health = 10;
++    let (a, b) = (d.ready(0, WILD), d.ready(0, WILD));
++    d.attack(a, None).attack(b, None);
++    assert_eq!(d.hp(0), 11);
++
++    let mut d = Duel::new(1, &[11104110]);
++    d.put(1, FILLER);
++    d.play();
++    assert_eq!(d.board(1), [(MAN, 1, 1)]);
++    let other = d.ready(0, 11103110);
++    d.evolve(11104110, false);
++    assert_eq!(d.crests(), [None]);
++    d.round();
++    let ep = d.0.p(0).evolution_points;
++    d.0.evolve_cmd(other, false).unwrap();
++    d.answer("");
++    assert_eq!(d.0.p(0).evolution_points, ep, "ターン中1回だけ進化権が戻る");
++    assert!(d.board(0).contains(&(11104110, 6, 7)));
++    let mut d = Duel::with_deck(1, &[11104110], 10011110);
++    d.play().evolve(11104110, false);
++    assert!(d.crests().is_empty(), "ニュートラルが12枚に足りない");
++
++    let mut d = Duel::new(1, &[11104120, 10011120, 11101110, 10011120, 10011120]);
++    d.0.pm(0).mana = 10;
++    d.play();
++    d.0.pm(0).mana = 10;
++    d.play().play().play();
++    let ids: Vec<i64> = d.0.p(0).board.iter().map(|b| b.entity_id()).collect();
++    assert!(d.has(ids[1], "突进") && !d.has(ids[1], "守护"));
++    assert!(d.has(ids[2], "守护") && d.has(ids[2], "屏障"));
++    assert_eq!(d.board(0)[3], (10011120, 5, 5));
++    d.0.pm(0).mana = 10;
++    d.play();
++    assert_eq!(d.board(0)[4], (10011120, 2, 2));
++}
++
++#[test]
++fn elf() {
++    if !ready() { return }
++    let mut d = Duel::new(1, &[11111110]);
++    d.play();
++    d.put(0, MAN);
++    d.put(0, MAN);
++    d.evolve(11111110, false);
++    assert_eq!(d.hand(0), [90011110, 90011110]);
++    assert_eq!(d.board(0)[0], (11111110, 5, 5));
++
++    let mut d = Duel::new(1, &[11111310]);
++    d.put(1, FILLER);
++    d.put(1, KNIGHT);
++    d.play().end();
++    assert_eq!(d.board(1), [(FILLER, 10, 5)]);
++
++    let mut d = Duel::new(1, &[11112120, 11112120]);
++    d.play().play_as("enhance_2");
++    assert_eq!(d.board(0).len(), 3);
++
++    let mut d = Duel::new(1, &[11113110]);
++    d.play();
++    assert_eq!(d.board(0), [(11113110, 1, 3), (MAN, 2, 1)]);
++    assert!(d.has(d.unit(MAN), "突进"));
++    d.evolve(11113110, false);
++    assert_eq!(d.hand(0), [WILD, KNIGHT]);
++
++    let mut d = Duel::new(1, &[11113310]);
++    d.put(0, FILLER);
++    d.0.pm(0).cards_played_this_turn = 2;
++    d.play();
++    assert_eq!(d.hand(0), [FILLER, FILLER]);
++
++    let mut d = Duel::new(1, &[11114110]);
++    d.play();
++    assert_eq!(d.board(0), [(11114110, 2, 2), (MAN, 3, 3)]);
++    d.evolve(11114110, true);
++    assert!(d.crests().is_empty());
++    assert_eq!(d.board(0)[2], (MAN, 3, 3));
++    assert!(d.has(d.0.p(0).board[2].entity_id(), "疾驰"));
++    let mut d = Duel::new(1, &[11114110]);
++    d.play().evolve(11114110, false);
++    assert_eq!(d.crests(), [Some(2)]);
++    d.round().round();
++    assert!(d.crests().is_empty());
++    assert_eq!(d.board(0).len(), 3);
++
++    let mut d = Duel::new(1, &[11114120, 11102310]);
++    d.put(1, FILLER);
++    d.play();
++    assert_eq!((d.0.p(0).mana, d.hand(0).len(), d.board(1)[0].2), (7, 3, 10));
++    d.play();
++    assert_eq!(d.board(1)[0].2, 7, "呪文の1点とピアシィの2点");
++
++    let mut d = Duel::new(1, &[11112110, 11112310]);
++    d.put(0, MAN);
++    d.put(1, FILLER);
++    d.play().play();
++    assert!(d.has(d.unit(MAN), "屏障"));
++    assert_eq!(d.board(1)[0].2, 6);
++    let mut d = Duel::new(1, &[]);
++    let t = d.put(0, 11111120);
++    d.0.find_unit_mut(t).unwrap().set_stats(None, Some(1));
++    let foe = d.put(1, FILLER);
++    d.attack(t, Some(foe));
++    assert_eq!(d.hp(1), 14);
++}
++
++#[test]
++fn royal() {
++    if !ready() { return }
++    let mut d = Duel::new(2, &[11121110]);
++    d.play();
++    assert_eq!(d.hand(0), [90021330, 90021340]);
++    assert_eq!(d.hand(1), [90021350]);
++
++    let mut d = Duel::new(2, &[11121120, 11121310, 11121310]);
++    d.0.pm(0).health = 10;
++    d.0.pm(1).health = 10;
++    d.play();
++    assert_eq!((d.hp(0), d.hp(1), d.hand(0).len(), d.hand(1).len()), (12, 12, 3, 1));
++    d.play_as("enhance_2");
++    assert!(d.hand(0).contains(&90021310));
++
++    let mut d = Duel::new(2, &[11122110, 11122110]);
++    d.play();
++    d.play_as("enhance_3");
++    assert_eq!(d.board(0).len(), 5);
++
++    let mut d = Duel::new(2, &[11122120]);
++    d.play_as("enhance_7");
++    assert_eq!(d.board(0), [(11122120, 1, 2), (KNIGHT, 3, 5), (KNIGHT, 3, 5)]);
++    assert_eq!(d.hand(0).len(), 2);
++
++    let mut d = Duel::new(2, &[11122310]);
++    d.put(1, FILLER);
++    d.play();
++    assert!(d.board(1).is_empty());
++    assert_eq!(d.board(0)[0].0, 10221120);
++
++    let mut d = Duel::new(2, &[11123110, 11123110]);
++    d.play_as("enhance_6");
++    assert_eq!((d.0.p(0).mana, d.hand(0)), (7, vec![11123110, KNIGHT, WILD]));
++    d.play_as("enhance_4");
++    assert_eq!((d.0.p(0).mana, d.hand(0)), (4, vec![KNIGHT, WILD, KNIGHT]));
++
++    let mut d = Duel::new(2, &[11123310, 11123310, 11123310]);
++    d.play().play_as("enhance_3").play_as("enhance_5");
++    assert_eq!(d.board(0), [(MAN, 2, 2), (MAN, 4, 4), (MAN, 4, 4), (MAN, 4, 4)]);
++
++    let mut d = Duel::new(2, &[11124110]);
++    d.put(1, KNIGHT);
++    d.play_as("enhance_9");
++    let a = d.unit(11124110);
++    d.attack(a, None);
++    assert_eq!((d.hp(1), d.board(1).len(), d.board(0).len()), (17, 0, 3));
++    let mut d = Duel::new(2, &[11124110]);
++    d.put(1, KNIGHT);
++    d.play();
++    let a = d.unit(11124110);
++    d.attack(a, None);
++    assert_eq!((d.hp(1), d.board(1).len()), (17, 1));
++
++    let mut d = Duel::new(2, &[11124120]);
++    d.play_as("enhance_4").evolve(11124120, false);
++    assert_eq!(d.crests(), [Some(3)]);
++    d.put(1, FILLER);
++    d.end();
++    assert_eq!(d.board(1)[0].2, 7);
++}
++
++#[test]
++fn witch() {
++    if !ready() { return }
++    let mut d = Duel::new(3, &[11132120, 10031310, 11131110]);
++    d.play().play().play();
++    assert_eq!(d.board(0).len(), 4, "オウルと呪文で2回増幅されて2体出る");
++
++    let mut d = Duel::new(3, &[11131120, 11131310]);
++    d.play().evolve(11131120, false).end();
++    assert_eq!(d.0.p(0).hand[0].spellboost_count, 3);
++    assert_eq!(d.0.p(0).hand[0].current_cost(), 4);
++
++    let mut d = Duel::new(3, &[11132110]);
++    d.play().evolve(11132110, true);
++    assert_eq!(d.board(0), [(11132110, 7, 7), (WILD, 3, 2), (WILD, 3, 2), (KNIGHT, 2, 4), (KNIGHT, 2, 4)]);
++
++    let mut d = Duel::new(3, &[11132120, 11131310]);
++    d.play().evolve(11132120, false);
++    assert_eq!((d.hand(0).len(), d.0.p(0).hand[0].spellboost_count), (3, 2));
++
++    let mut d = Duel::new(3, &[11132310]);
++    d.put(1, KNIGHT);
++    let w = d.ready(0, MAN);
++    assert!(d.0.attack(w, None).is_err());
++    d.play();
++    d.attack(w, None);
++    assert_eq!(d.hp(1), 19);
++
++    let mut d = Duel::new(3, &[11133110]);
++    d.0.pm(0).health = 10;
++    d.play().evolve(11133110, true);
++    assert_eq!((d.hp(0), d.hand(0).len()), (10, 0), "土の印がない");
++    let m = d.unit(11133110);
++    d.0.find_unit_mut(m).unwrap().set_stats(None, Some(1));
++    d.end();
++    let foe = d.ready(1, FILLER);
++    d.0.attack(foe, Some(m)).unwrap();
++    assert_eq!(d.0.p(0).earth_sigils(), 1);
++
++    let mut d = Duel::new(3, &[11133310, 11133310]);
++    d.0.pm(0).hand[1].spellboost_count = 4;
++    d.play().play();
++    assert_eq!(d.board(0), [(KNIGHT, 1, 3), (WILD, 2, 1)], "1枚目の呪文で5回目の増幅");
++
++    let mut d = Duel::new(3, &[11134110]);
++    d.play().evolve(11134110, false);
++    assert_eq!(d.board(0).len(), 4);
++    d.round();
++    assert_eq!(d.board(0).len(), 5);
++    let o = d.unit(90032111);
++    d.attack(o, None);
++    assert_eq!((d.hp(1), d.crests()), (18, vec![Some(2)]));
++
++    let mut d = Duel::with_deck(3, &[11134120, 11131310, 11131310], 11131310);
++    d.0.pm(0).hand[0].spellboost_count = 4;
++    d.play();
++    assert_eq!((d.0.p(0).mana, d.hand(0).len(), d.0.p(0).hand[0].spellboost_count), (2, 6, 6));
++}
++
++#[test]
++fn dragon() {
++    if !ready() { return }
++    let mut d = Duel::new(4, &[11141110]);
++    d.put(1, FILLER);
++    d.play();
++    assert_eq!((d.board(1)[0].2, d.hand(0).len()), (1, 2));
++    let mut d = Duel::new(4, &[11141110]);
++    for _ in 0..3 { d.put(1, KNIGHT); }
++    d.play();
++    assert_eq!(d.board(1).len(), 1);
++
++    let mut d = Duel::new(4, &[11141120]);
++    d.play().evolve(11141120, false);
++    assert_eq!(d.board(0), [(11141120, 3, 3), (90041130, 2, 4), (90041130, 2, 4)]);
++
++    // 覚醒（最大PP 7）までは攻撃できない
++    let mut d = Duel::new(4, &[11141310]);
++    d.0.pm(0).max_mana = 5;
++    d.play().round();
++    let dr = d.unit(90041121);
++    assert_eq!(d.0.p(0).max_mana, 6);
++    assert!(d.0.attack(dr, None).is_err());
++    d.round();
++    assert_eq!(d.0.p(0).max_mana, 7);
++    d.attack(dr, None);
++    assert_eq!(d.hp(1), 15);
++    let mut d = Duel::new(4, &[11141310, 11142110]);
++    d.0.pm(0).max_mana = 5;
++    d.play().round();
++    d.0.pm(0).mana = 10;
++    d.play();
++    let dr = d.unit(90041121);
++    d.attack(dr, None);
++    assert_eq!((d.hp(1), d.0.p(0).max_mana), (15, 7));
++    d.evolve(11142110, false);
++    assert_eq!(d.0.p(0).max_mana, 8);
++
++    let mut d = Duel::new(4, &[11142120]);
++    d.put(1, FILLER);
++    d.play().evolve(11142120, false);
++    assert_eq!((d.hand(0).len(), d.board(1)[0].2), (1, 8));
++
++    let mut d = Duel::new(4, &[11142310]);
++    d.put(1, FILLER);
++    d.play();
++    assert_eq!((d.hp(1), d.board(1)[0].2, d.board(0)[0].0), (15, 5, 90041120));
++
++    let mut d = Duel::new(4, &[11143110, 11143310, FILLER]);
++    d.play().play();
++    assert_eq!((d.board(0).len(), d.0.p(0).hand[0].current_cost()), (2, 5));
++
++    let mut d = Duel::new(4, &[11144110]);
++    d.put(1, FILLER);
++    d.play();
++    assert_eq!(d.board(1)[0].2, 10);
++    assert!(d.0.p(0).deck.iter().all(|c| c.cost() == 5));
++    let mut d = Duel::new(4, &[11143310, 11144110]);
++    d.put(1, FILLER);
++    d.play().play();
++    assert_eq!(d.board(1)[0].2, 5);
++
++    let mut d = Duel::new(4, &[11144120]);
++    d.put(1, FILLER);
++    d.play().evolve(11144120, false);
++    assert_eq!(d.board(0).len(), 4);
++    d.act(11144122);
++    assert_eq!((d.board(0).len(), d.board(1)[0].2), (3, 7));
++    let mut d = Duel::new(4, &[11144120]);
++    d.0.pm(0).mana = 2;
++    d.put(1, FILLER);
++    d.play_as("crystallize_2").act(11144120);
++    assert_eq!((d.board(0).len(), d.board(1)[0].2), (0, 7));
++}
++
++#[test]
++fn nightmare() {
++    if !ready() { return }
++    let mut d = Duel::new(5, &[11151110, 11151310]);
++    let foe = d.put(1, FILLER);
++    d.play().play();
++    let b = d.unit(11151110);
++    d.attack(b, Some(foe));
++    assert_eq!((d.hp(0), d.hp(1), d.board(1).len()), (18, 15, 0));
++
++    let mut d = Duel::new(5, &[11151120]);
++    d.put(1, FILLER);
++    d.play();
++    assert!(d.board(1).is_empty());
++
++    let mut d = Duel::new(5, &[11152110]);
++    let foe = d.ready(1, FILLER);
++    d.play().evolve(11152110, false).end();
++    assert!(d.0.attack(foe, None).is_err());
++
++    let mut d = Duel::new(5, &[11152120, 11152110, 11152120]);
++    d.play().evolve(11152120, false);
++    assert_eq!((d.hand(0).len(), d.board(0).len()), (3, 2));
++    d.play().play();
++    assert_eq!(d.hand(0).len(), 3, "傷ついたターンは2枚引く");
++
++    let mut d = Duel::new(5, &[11153310, 11151310, 11153310]);
++    d.put(1, FILLER);
++    d.play().play().play();
++    assert_eq!(d.board(0), [(KNIGHT, 1, 3), (WILD, 2, 1)]);
++    d.give(11153310);
++    d.round().play();
++    assert_eq!(d.board(0).last().unwrap().0, KNIGHT, "次のターンには持ち越さない");
++
++    let mut d = Duel::new(5, &[11151110, 11152310]);
++    d.play();
++    let b = d.unit(11151110);
++    let foe = d.put(1, FILLER);
++    d.attack(b, Some(foe)).play();
++    assert_eq!((d.board(0)[0].0, d.hp(0)), (11151110, 16));
++
++    let mut d = Duel::new(5, &[11153110]);
++    let (a, b) = (d.put(1, MAN), d.put(1, MAN));
++    d.play();
++    let n = d.unit(11153110);
++    d.attack(n, Some(a)).attack(n, Some(b));
++    assert_eq!((d.hp(0), d.board(1).len()), (18, 0));
++    assert!(d.0.attack(n, None).is_err());
++
++    let mut d = Duel::new(5, &[11154110]);
++    d.play();
++    assert_eq!((d.hp(0), d.hp(1), d.board(0).len(), d.crests()), (19, 19, 2, vec![Some(3)]));
++    assert!(d.has(d.unit(90051120), "突进"));
++    d.evolve(11154110, true);
++    assert_eq!((d.hp(0), d.hp(1), d.board(0).len()), (17, 17, 4));
++    d.end();
++    let foe = d.ready(1, WILD);
++    d.0.attack(foe, None).unwrap();
++    assert_eq!(d.board(0).len(), 4, "相手のターンには出ない");
++
++    let mut d = Duel::new(5, &[11154120]);
++    d.play().evolve(11154120, false);
++    assert_eq!((d.hp(0), d.hand(0)), (18, vec![90054120, 90054110]));
++}
++
++#[test]
++fn bishop() {
++    if !ready() { return }
++    let mut d = Duel::new(6, &[11161110]);
++    d.play();
++    assert_eq!(d.board(0).len(), 3);
++    let mut d = Duel::new(6, &[DEER]);
++    d.play_as("enhance_6");
++    let r = d.unit(DEER);
++    d.attack(r, None);
++    assert_eq!(d.hp(1), 16);
++
++    let mut d = Duel::new(6, &[11162110, 11161310]);
++    d.0.pm(0).health = 10;
++    d.put(1, FILLER);
++    d.play();
++    assert_eq!((d.hp(0), d.board(1)[0].2), (11, 7));
++    d.play_as("enhance_3");
++    assert_eq!((d.hp(0), d.board(1)[0].2, d.hand(0).len()), (12, 4, 2));
++
++    let mut d = Duel::new(6, &[11162120]);
++    d.put(1, KNIGHT);
++    d.put(1, FILLER);
++    d.play();
++    assert_eq!(d.board(1), [(FILLER, 10, 10)]);
++    let mut d = Duel::new(6, &[11162310]);
++    d.put(0, FILLER);
++    d.put(1, KNIGHT);
++    d.play();
++    assert_eq!((d.board(0).len(), d.board(1).len()), (0, 1));
++
++    let mut d = Duel::new(6, &[11163110, 11163310, FILLER]);
++    d.0.pm(0).health = 10;
++    d.play_as("enhance_6").play();
++    assert!(d.0.find_unit(d.unit(11163110)).unwrap().super_evolved);
++    assert_eq!(d.hand(0).len(), 0);
++    d.end();
++    assert_eq!((d.hp(0), d.hand(0).len()), (13, 1));
++    let mut d = Duel::new(6, &[11163110]);
++    d.0.pm(0).health = 10;
++    d.play().end();
++    assert_eq!(d.hp(0), 11);
++
++    let mut d = Duel::new(6, &[11164110]);
++    d.0.pm(0).health = 10;
++    d.play().evolve(11164110, true);
++    assert_eq!((d.hp(0), d.board(0)), (13, vec![(11164110, 9, 9), (90064220, -1, -1)]));
++
++    let mut d = Duel::new(6, &[11164120]);
++    d.put(1, FILLER);
++    d.play().evolve(11164120, false);
++    assert_eq!((d.hand(0), d.board(1)[0].2), (vec![FILLER], 8));
++}
++
++#[test]
++fn nemesis() {
++    if !ready() { return }
++    let mut d = Duel::new(7, &[11171310, 11171110]);
++    d.play();
++    assert_eq!(d.board(0).iter().map(|x| x.0).collect::<Vec<_>>(), [90071160, 90071140, 90071150]);
++    d.play();
++    assert_eq!(d.board(0)[3], (11171110, 1, 4));
++
++    let mut d = Duel::new(7, &[11171120]);
++    d.play().evolve(11171120, false);
++    assert_eq!((d.hand(0), d.board(0).len()), (vec![90071150], 2));
++
++    let mut d = Duel::new(7, &[11172110]);
++    d.play().evolve(11172110, false);
++    assert_eq!(d.hand(0), [90071120]);
++    assert!(d.has(d.unit(90071120), "守护") && d.has(d.unit(11172110), "灵气"));
++
++    let mut d = Duel::new(7, &[11172120]);
++    d.play();
++    assert_eq!(d.hand(0), [90072120]);
++    assert!(d.0.p(0).hand[0].effective_rt() != 0);
++    d.evolve(11172120, true);
++    assert_eq!(d.board(0)[1], (90072120, 1, 5));
++    assert!(d.has(d.unit(90072120), "屏障"), "手札の1枚を写す");
++
++    let mut d = Duel::new(7, &[11172310]);
++    d.play();
++    assert_eq!(d.hand(0), [90071110; 3]);
++
++    let mut d = Duel::new(7, &[11173110]);
++    d.play_as("enhance_10");
++    assert_eq!((d.board(0)[0], d.hand(0), d.0.p(0).hand[0].current_cost()), ((11173110, 4, 4), vec![FILLER], 0));
++    d.round();
++    assert_eq!(d.0.p(0).hand[0].current_cost(), 7);
++
++    for (mine, want) in [(20, (20, 17)), (19, (19, 19)), (10, (13, 19))] {
++        let mut d = Duel::new(7, &[11173310]);
++        d.0.pm(0).health = mine;
++        d.0.pm(1).health = 19;
++        d.play();
++        assert_eq!((d.hp(0), d.hp(1)), want);
++    }
++
++    let mut d = Duel::new(7, &[11174110]);
++    d.play();
++    let v = d.unit(90074130);
++    assert!(d.has(v, "疾驰") && d.has(v, "守护"));
++    d.attack(v, None);
++    assert_eq!(d.hp(1), 14);
++    d.evolve(11174110, true);
++    assert_eq!(d.hand(0), [90071120, 90071110]);
++    d.0.pm(0).mana = 1;
++    d.play();
++    let p = d.unit(90071120);
++    assert!(d.has(p, "必杀") && d.has(p, "疾驰"));
++
++    let mut d = Duel::new(7, &[11174120, MAN]);
++    d.put(1, FILLER);
++    d.play();
++    assert!(d.hand(0).is_empty());
++    d.end();
++    assert!(d.board(1).is_empty());
++}
