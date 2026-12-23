@@ -335,6 +335,9 @@ def main() -> None:
     ap.add_argument("--max-grad-norm", type=float, default=1.0)
     ap.add_argument("--past-frac", type=float, default=0.2, help="過去の自分と戦う局の割合")
     ap.add_argument("--fixed-opp", type=Path, help="過去の自分の代わりに、いつもこの方策（.pt）を相手にする（段階9。割合は --past-frac）")
+    ap.add_argument("--rule-frac", type=float, default=0.0, help="ルールBot と戦う局の割合（段階11。stage11/rule_arena.py）")
+    ap.add_argument("--rule-decks", type=Path, help="ルールBot に持たせるデッキの一覧（plan 付き）")
+    ap.add_argument("--rule-workers", type=int, default=os.cpu_count(), help="ルールBot を動かすプロセス数")
     ap.add_argument("--second-frac", type=float, default=0.5, help="自分が後攻になる局の割合")
     ap.add_argument("--opp-value", type=int, default=0, help="1 = 過去の自分・--fixed-opp の手番の局面でも価値だけは学ぶ（探索は相手番の局面も採点するため）")
     ap.add_argument("--ref", type=Path, help="この方策（.pt）から離れすぎないようにする。--ref-coef と一緒に使う")
@@ -432,11 +435,21 @@ def main() -> None:
 
     ref_net = load_net(args.ref, device).eval() if args.ref and args.ref_coef > 0 else None
     past_net, past_name = pick_past()
-    arena = Arena(args.envs, args.threads, decks, args.past_frac, args.seed + update, rng, args.second_frac)
+    n_rule = int(args.envs * args.rule_frac) // 2 * 2
+    arena = Arena(args.envs - n_rule, args.threads, decks, args.past_frac, args.seed + update, rng, args.second_frac)
+    if n_rule:
+        for p in (HERE, HERE.parent / "stage11"):
+            if (p / "rule_arena.py").exists():
+                sys.path.insert(0, str(p))
+                break
+        from rule_arena import MixedArena, RuleArena
+        if not (args.rule_decks and args.my_decks):
+            raise SystemExit("--rule-frac には --rule-decks と --my-decks が要ります")
+        arena = MixedArena(arena, RuleArena(n_rule, args.rule_workers, (args.core / "data" / "bundle.json").resolve(), args.my_decks, args.rule_decks, args.seed + update))
     past_slots = torch.from_numpy(arena.past).to(device)
     gen = torch.Generator(device=device).manual_seed(args.seed + update)
     N, T = args.envs, args.horizon
-    print(f"同時対戦 {N:,}（うち過去の自分と {int(arena.past.sum()):,}）× {T} 手 = {N * T:,} サンプル/更新｜threads={arena.env.threads}", flush=True)
+    print(f"同時対戦 {N:,}（うち過去の自分と {int(arena.past.sum()):,}・ルールBot と {n_rule:,}）× {T} 手 = {N * T:,} サンプル/更新｜threads={arena.env.threads}", flush=True)
 
     # ロールアウトの置き場（GPU）
     b_obs = torch.zeros(T, N, OBS, dtype=torch.uint8, device=device)
@@ -455,6 +468,7 @@ def main() -> None:
     counts = {"games": 0}
     log_turn = [[0.0, 0], [0.0, 0]]  # vs_turn の、前の表示からの合計
     vs_turn = [[0.0, 0], [0.0, 0]]  # 同じ局の [先攻の [勝, 局], 後攻の [勝, 局]]（ログ用）
+    vs_rule, log_rule = [[0.0, 0], [0.0, 0]], [[0.0, 0], [0.0, 0]]  # ルールBot との [先攻の [勝, 局], 後攻の [勝, 局]]
     vs_past = {"w": 0.0, "n": 0}  # 過去の自分との局の結果（PFSP 用）
 
     hist_f = open(args.ckpt / "history.jsonl", "a")
@@ -543,13 +557,18 @@ def main() -> None:
                         else:
                             winner = acting[i - lo] if r > 0 else 1 - acting[i - lo]
                             ep_stats["seat0_wins" if winner == 0 else "seat1_wins"] += 1
+                        if n_rule and arena.is_rule[i]:
+                            start, was_second = arena.ended_second
+                            side = vs_rule[int(was_second[i - start])]
+                            side[0] += 0.5 if r == 0 else float(r > 0)
+                            side[1] += 1
                         if arena.past[i]:  # 過去の自分との局: 学習中の自分（my_seat）が勝ったか
                             vs_past["n"] += 1
                             w = 0.5 if r == 0 else float(winner == arena.my_seat[i])
                             vs_past["w"] += w
                             vs_turn[int(arena.second[i])][0] += w
                             vs_turn[int(arena.second[i])][1] += 1
-                    turns = arena.env.terminal_turns()
+                    turns = arena.turns() if n_rule else arena.env.terminal_turns()
                     ep_stats["turns"] += [turns[i] for i in di if turns[i] is not None]
                     counts["games"] += len(di)
                     arena.redeal(di)
@@ -681,10 +700,12 @@ def main() -> None:
         row = {"update": update, "games": games_total, "samples": samples_total, "learn_samples": n_s, "warmup": warming,
                **{k: v / max(1, n_mb) for k, v in stats.items()}, "explained_var": ev, "explained_var_public": ev_pub, "ent_coef": ent_coef,
                "lr": opt.param_groups[0]["lr"], "rollout_s": round(t_roll, 2), "update_s": round(time.time() - t0 - t_roll, 2),
-               "past": past_name, "vs_past_turn": vs_turn, "time": time.time()}
+               "past": past_name, "vs_past_turn": vs_turn, "vs_rule_turn": vs_rule, "time": time.time()}
         for k in (0, 1):
             log_turn[k][0] += vs_turn[k][0]; log_turn[k][1] += vs_turn[k][1]
+            log_rule[k][0] += vs_rule[k][0]; log_rule[k][1] += vs_rule[k][1]
         vs_turn = [[0.0, 0], [0.0, 0]]
+        vs_rule = [[0.0, 0], [0.0, 0]]
         hist_f.write(json.dumps(row) + "\n")
         hist_f.flush()  # 進み具合をノートブック側から読めるように毎回書き出す
 
@@ -707,6 +728,9 @@ def main() -> None:
             vt = "・".join(f"{n} {w / g:.1%}（{g:,} 局）" for n, (w, g) in zip(("先攻", "後攻"), log_turn) if g)
             vt = f"｜{'固定の相手' if args.fixed_opp else '過去の自分'}に {vt}" if vt else ""
             log_turn = [[0.0, 0], [0.0, 0]]
+            rt = "・".join(f"{n} {w / g:.1%}（{g:,} 局）" for n, (w, g) in zip(("先攻", "後攻"), log_rule) if g)
+            vt += f"｜ルールBotに {rt}" if rt else ""
+            log_rule = [[0.0, 0], [0.0, 0]]
             left = f"｜止めるまで {hm(deadline - time.time())}" if deadline else ""
             print(f"[{jst()}] 更新 {update:,}｜通算 {games_total / 1e6:.2f}M 局・{samples_total / 1e6:.1f}M 判断｜"
                   f"{games_log / dt:,.0f} 局/秒｜席0の勝率 {s0:.1%}・平均 {mt:.1f} ターン{vt}｜"
@@ -755,6 +779,8 @@ def main() -> None:
             save_all()
 
     save_all(final=True)
+    if n_rule:
+        arena.rule.close()
     hist_f.close()
     el = time.time() - t_start
     print(f"{stop_reason}ので保存して止めました。今回 {hm(el)}、通算 更新 {update:,} 回・{games_total:,} 局。"
