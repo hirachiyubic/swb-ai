@@ -244,5 +244,68 @@
   "card": 11174110,
   "id": "set11_orchis_zwei",
   "kind": "emblem"
+ },
+ "闇の賞金稼ぎ・バルト": {
+  "card": 10153140,
+  "id": "underground_bounty_hunter_balt",
+  "kind": "emblem"
+ },
+ "反照の赤紅・ドラーク＆アルザード": {
+  "card": 10844110,
+  "id": "drache_aluzard_burning_blood",
+  "kind": "emblem"
+ },
+ "常在戦場・カゲミツ": {
+  "card": 10124130,
+  "id": "kagemitsu_enduring_warrior",
+  "kind": "emblem"
+ },
+ "黎明の錬金術師・ノノ": {
+  "card": 10133110,
+  "id": "juno_visionary_alchemist",
+  "kind": "emblem"
+ },
+ "自然の妖精姫・アリア": {
+  "card": 10114110,
+  "id": "aria_lady_of_the_woods",
+  "kind": "emblem"
+ },
+ "大いなる熾天使・ラピス": {
+  "card": 10163130,
+  "id": "lapis_shining_seraph",
+  "kind": "emblem"
+ },
+ "わだつみの精": {
+  "card": 10841130,
+  "id": "spirit_of_wadatsumi",
+  "kind": "emblem"
+ },
+ "灼熱のアナテマ・バーンドナイト": {
+  "card": 10144110,
+  "id": "bandnight_anathema_of_flame",
+  "kind": "emblem",
+  "once": [
+   1
+  ]
+ },
+ "インソムニアウィッチ": {
+  "card": 10532110,
+  "id": "insomniac_witch",
+  "kind": "emblem"
+ },
+ "龍谷のエルダードラゴン": {
+  "card": 10744120,
+  "id": "dragons_vale_elder",
+  "kind": "emblem"
+ },
+ "威風の行軍": {
+  "card": 10622310,
+  "id": "majestic_conquest",
+  "kind": "emblem"
+ },
+ "旧き天晶・カルギデンスラ": {
+  "card": 10634120,
+  "id": "eld_crystals",
+  "kind": "faith"
  }
 }
