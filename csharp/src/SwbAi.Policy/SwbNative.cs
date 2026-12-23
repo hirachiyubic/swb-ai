@@ -73,6 +73,9 @@ public static partial class SwbNative
     private static partial int swb_env_step(IntPtr env, int action);
 
     [LibraryImport(Lib)]
+    private static partial IntPtr swb_env_view(IntPtr env, long viewer, ulong seed);
+
+    [LibraryImport(Lib)]
     private static partial IntPtr swb_teacher_new(int worlds, int beam, ulong seed);
 
     [LibraryImport(Lib)]
@@ -196,6 +199,23 @@ public static partial class SwbNative
                 if (p == IntPtr.Zero) throw new SwbNativeException(TakeError());
             }
             return (obs, ParseActions(p));
+        }
+
+        /// <summary>viewer（0 か 1）から見える情報だけの局面（LiveSpec と同じ形の JSON）。</summary>
+        public JsonElement View(int viewer)
+        {
+            IntPtr p;
+            lock (Gate)
+            {
+                p = swb_env_view(Handle, viewer, 0);
+                if (p == IntPtr.Zero) throw new SwbNativeException(TakeError());
+            }
+            try
+            {
+                using var doc = JsonDocument.Parse(Marshal.PtrToStringUTF8(p)!);
+                return doc.RootElement.Clone();
+            }
+            finally { swb_free_string(p); }
         }
 
         public void Step(int action)

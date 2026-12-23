@@ -39,16 +39,35 @@ public static class Decks
         [11062120] = 1, [11062310] = 3, [11063110] = 3, [11063310] = 3, [11064110] = 3,
     };
 
+    /// <summary>第11弾のナイトメア。2026-12-23 に実戦で当たった中で一番レートが高かったナイトメア（1724）と同じ40枚。
+    /// ケルベロス、ニルム＆ヘイヴ、フィーナ、ヴァンピィ、ディザイアスパイダーの新カード5種13枚が入る。</summary>
+    public static readonly IReadOnlyDictionary<int, int> Nightmare11 = new Dictionary<int, int>
+    {
+        [10052110] = 1, [10752110] = 3, [10753310] = 3, [10754110] = 3, [10754120] = 3,
+        [10851120] = 3, [10951120] = 3, [10953110] = 2, [10954120] = 3, [11054120] = 3,
+        [11103110] = 3, [11152110] = 2, [11153110] = 3, [11154110] = 2, [11154120] = 3,
+    };
+
+    /// <summary>第11弾のスノーマンロイヤル（stage10/plans.py の royal_snow。ルールBot 14 体の総当たりで勝率 85%）。</summary>
+    public static readonly IReadOnlyDictionary<int, int> RoyalSnow = new Dictionary<int, int>
+    {
+        [10021110] = 2, [10624110] = 3, [10721310] = 2, [10724120] = 3, [10824110] = 3,
+        [10921120] = 2, [11103110] = 3, [11104120] = 2, [11121310] = 2, [11122110] = 3,
+        [11122120] = 3, [11123110] = 3, [11123310] = 3, [11124110] = 3, [11124120] = 3,
+    };
+
     public const int NemesisClassId = 7;
 
-    /// <summary>名前（nemesis / nightmare / royal / bishop）からデッキを引く。</summary>
+    /// <summary>名前（nemesis / nightmare / royal / bishop / nightmare11 / royal-snow）からデッキを引く。</summary>
     public static IReadOnlyDictionary<int, int> ByName(string name) => name.ToLowerInvariant() switch
     {
         "nemesis" => Nemesis,
         "nightmare" => Nightmare,
         "royal" => Royal,
         "bishop" => Bishop,
-        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop のどれかです（{name}）"),
+        "nightmare11" => Nightmare11,
+        "royal-snow" => RoyalSnow,
+        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop / nightmare11 / royal-snow のどれかです（{name}）"),
     };
 
     /// <summary>
@@ -66,6 +85,20 @@ public static class Decks
         [10951120] = 1, // 幽冥の中尉
         [10754110] = 1, // 傍死のアナテマ・徒姫
         [10954110] = 1, // イステンデッドVSマルチルゲート
+    };
+
+    /// <summary>第11弾ナイトメア（Nightmare11）のマリガンで残す枚数。1・2コストを厚く、3〜5コストは軸になる札を1枚だけ。</summary>
+    public static readonly IReadOnlyDictionary<int, int> Nightmare11Mulligan = new Dictionary<int, int>
+    {
+        [10052110] = 1, [11154120] = 2, [11152110] = 1, [10951120] = 1, [11054120] = 1,
+        [10851120] = 1, [10753310] = 1, [11103110] = 1, [11153110] = 1, [10752110] = 1,
+    };
+
+    /// <summary>スノーマンロイヤルのマリガンで残す枚数。stage10 の方針（斥候・リーシャ＆ナノ・ティナを軸に3コスト以下）に合わせた。</summary>
+    public static readonly IReadOnlyDictionary<int, int> RoyalSnowMulligan = new Dictionary<int, int>
+    {
+        [11122110] = 2, [11124120] = 1, [11123110] = 1, [11103110] = 1, [11104120] = 1,
+        [10021110] = 1, [11123310] = 1, [11121310] = 1, [10721310] = 1,
     };
 
     /// <summary>
@@ -140,8 +173,10 @@ public static class Decks
     public static IReadOnlyDictionary<int, int>? MulliganByName(string name) => name.ToLowerInvariant() switch
     {
         "nightmare" => NightmareMulligan,
+        "nightmare11" => Nightmare11Mulligan,
+        "royal-snow" => RoyalSnowMulligan,
         "cost" => null,
-        _ => throw new ArgumentException($"--mulligan は nightmare / cost のどれかです（{name}）"),
+        _ => throw new ArgumentException($"--mulligan は nightmare / nightmare11 / royal-snow / cost のどれかです（{name}）"),
     };
 
     public static List<int> Expand(IReadOnlyDictionary<int, int> deck) =>

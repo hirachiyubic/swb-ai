@@ -170,19 +170,35 @@ public class TeacherTests
         Assert.Equal(0, bot.FallbackMoves);
     }
 
+    [Fact]
+    public void Forecast_SummaryMatchesBetweenSpecAndNativeView()
+    {
+        // 同じ局面なら、AiRENA から組んだものと swb-core から読み戻したもののまとめが一致する（手を打つ前に食い違いを出さない）
+        try { SwbNative.EnsureLoaded(); }
+        catch (DllNotFoundException) { return; }
+        foreach (var fixture in new[] { "arena_state_sim.json", "arena_state_main.json" })
+        {
+            var s = JsonSerializer.Deserialize<GameStateResponse>(
+                File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", fixture)), ArenaJson.Options)!;
+            var node = LiveSpecBuilder.BuildNode(s, Cards);
+            using var env = new SwbNative.Env(node.ToJsonString());
+            Assert.Equal(Forecast.Summary(node), Forecast.Summary(env.View(0)));
+        }
+    }
+
     [Theory]
     [InlineData("arena_state_sim.json")]
     [InlineData("arena_state_main.json")]
     public void Teacher_KeepsSearchingWhenOpponentUsesUnknownCards(string fixture)
     {
-        // 相手のカードが全部カード表にない番号（第11弾など）でも、探索で手を選ぶ
+        // 相手のカードが全部カード表にない番号（次の弾など）でも、探索で手を選ぶ
         try { SwbNative.EnsureLoaded(); }
         catch (DllNotFoundException) { return; }
         var s = JsonSerializer.Deserialize<GameStateResponse>(
             File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", fixture)), ArenaJson.Options)!;
         int me = s.YourSeat;
         var opp = me == 0 ? s.Battle.Second : s.Battle.First;
-        static void New(CardRef c) => c.CardId = 11100000 + c.CardId % 100000;
+        static void New(CardRef c) => c.CardId = 11200000 + c.CardId % 100000;
         foreach (var c in opp.InitialDeck.Concat(opp.DestroyedFollowers).Concat(opp.PublicSpent).Concat(opp.Board.Select(b => b.Card))) New(c);
         foreach (var e in s.ActionHistory ?? []) if (e.Seat != me && e.Card is not null) New(e.Card);
         Assert.All(opp.InitialDeck, c => Assert.Null(Cards.Get(c.CardId)));

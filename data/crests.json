@@ -193,5 +193,56 @@
   "card": 11074120,
   "id": "dimensional_wanderer",
   "kind": "emblem"
+ },
+ "怠惰なつまみ食い": {
+  "card": 11103310,
+  "id": "set11_lazy_snack",
+  "kind": "emblem",
+  "once": [
+   0
+  ]
+ },
+ "ワンダーフェスタ・アリス": {
+  "card": 11104110,
+  "id": "set11_alice",
+  "kind": "emblem",
+  "once": [
+   0
+  ]
+ },
+ "鱗粉の散布": {
+  "card": 11111310,
+  "id": "set11_scales",
+  "kind": "emblem"
+ },
+ "イルミネーションスミス・レーネ": {
+  "card": 11114110,
+  "id": "set11_lene",
+  "kind": "emblem"
+ },
+ "トワイライトギフト・リーシャ＆ナノ": {
+  "card": 11124120,
+  "id": "set11_lecia_nano",
+  "kind": "emblem"
+ },
+ "壊滅の祭典・バーゼント": {
+  "card": 11134110,
+  "id": "set11_bergent",
+  "kind": "emblem"
+ },
+ "月夜の吸血姫・ヴァンピィ": {
+  "card": 11154110,
+  "id": "set11_vampy",
+  "kind": "emblem"
+ },
+ "淑女の製菓": {
+  "card": 11163310,
+  "id": "set11_sweets",
+  "kind": "emblem"
+ },
+ "ウィンターハート・オーキス＆ツヴァイ": {
+  "card": 11174110,
+  "id": "set11_orchis_zwei",
+  "kind": "emblem"
  }
 }

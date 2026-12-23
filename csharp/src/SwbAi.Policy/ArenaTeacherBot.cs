@@ -69,6 +69,8 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     private string _lastLethalTurn = "";
     private ulong _lethalFound;
     private string _unknownGame = "";
+    // 直前の自分の手と、その後の局面の予測（Forecast で実際と比べて記録する）
+    private (string Turn, string Move, string Expected)? _forecast;
     public IReadOnlyList<int>? PlannedChoices { get; private set; }
 
     public int Choose(GameView view, IReadOnlyList<Candidate> candidates) => _fallback.Choose(view, candidates);
@@ -150,6 +152,15 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             string turn = $"{state.GameId}:{state.Battle.TotalTurns}";
             if (turn != _lastLethalTurn) { LethalTurns++; _lastLethalTurn = turn; _log($"  リーサル計算: このターンで倒し切る手順あり（{ls[4] / 1000.0:F0}ms）"); }
         }
+        if (_forecast is { } f)
+        {
+            _forecast = null;
+            if (f.Turn == $"{state.GameId}:{state.Battle.TotalTurns}" && opt == new LiveSpecBuilder.Options())
+            {
+                string actual = Forecast.Summary(node);
+                if (actual != f.Expected) _log($"  予測と違う: {f.Move}\n    予測 {f.Expected}\n    実際 {actual}");
+            }
+        }
         var acts = env.Actions();
         var chosen = acts.FirstOrDefault(x => x.Action == a) ?? throw new SwbNativeException($"探索の手 {a} が合法手にありません");
         // エクストラPP は AiRENA では自動で使われるので送らない。swb-core 側で使ってから次の手を選び直す
@@ -183,6 +194,12 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             env.Step(c);
         }
         PlannedChoices = choices.Count > 0 ? choices : null;
+        _forecast = null;
+        if (chosen.Desc.GetProperty("type").GetString() != "end_turn")
+        {
+            try { _forecast = ($"{state.GameId}:{state.Battle.TotalTurns}", cand.ToString(), Forecast.Summary(env.View(0))); }
+            catch (SwbNativeException) { } // 記録用なので、作れなければ比べない
+        }
         return index;
     }
 
