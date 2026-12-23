@@ -68,6 +68,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     public double LethalMaxSeconds { get; private set; }
     private string _lastLethalTurn = "";
     private ulong _lethalFound;
+    private string _unknownGame = "";
     public IReadOnlyList<int>? PlannedChoices { get; private set; }
 
     public int Choose(GameView view, IReadOnlyList<Candidate> candidates) => _fallback.Choose(view, candidates);
@@ -75,6 +76,12 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     public int ChooseArena(GameStateResponse state, GameView view, IReadOnlyList<ArenaCandidate> pool)
     {
         PlannedChoices = null;
+        var unknown = UnknownCards.Replace(state, _cards);
+        if (unknown.Count > 0 && _unknownGame != state.GameId)
+        {
+            _unknownGame = state.GameId;
+            _log($"  知らないカード {unknown.Count} 種を代わりのカードで読みます: {string.Join(",", unknown)}");
+        }
         if (view.Phase == Phase.Main && pool.All(c => c.Candidate.Kind != ActKind.Mulligan))
         {
             foreach (var opt in new[] { new LiveSpecBuilder.Options(), new LiveSpecBuilder.Options(PublicHand: false), new LiveSpecBuilder.Options(Crests: false, PublicHand: false), new LiveSpecBuilder.Options(false, false, false, false, false) })

@@ -171,6 +171,31 @@ public class TeacherTests
     }
 
     [Theory]
+    [InlineData("arena_state_sim.json")]
+    [InlineData("arena_state_main.json")]
+    public void Teacher_KeepsSearchingWhenOpponentUsesUnknownCards(string fixture)
+    {
+        // 相手のカードが全部カード表にない番号（第11弾など）でも、探索で手を選ぶ
+        try { SwbNative.EnsureLoaded(); }
+        catch (DllNotFoundException) { return; }
+        var s = JsonSerializer.Deserialize<GameStateResponse>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", fixture)), ArenaJson.Options)!;
+        int me = s.YourSeat;
+        var opp = me == 0 ? s.Battle.Second : s.Battle.First;
+        static void New(CardRef c) => c.CardId = 11100000 + c.CardId % 100000;
+        foreach (var c in opp.InitialDeck.Concat(opp.DestroyedFollowers).Concat(opp.PublicSpent).Concat(opp.Board.Select(b => b.Card))) New(c);
+        foreach (var e in s.ActionHistory ?? []) if (e.Seat != me && e.Card is not null) New(e.Card);
+        Assert.All(opp.InitialDeck, c => Assert.Null(Cards.Get(c.CardId)));
+
+        using var bot = new ArenaTeacherBot(Cards, worlds: 2, beam: 4);
+        var view = ArenaAdapter.ToView(s, Cards);
+        var pool = ArenaAdapter.ToCandidates(s, view, Cards);
+        Assert.InRange(bot.ChooseArena(s, view, pool), 0, pool.Count - 1);
+        Assert.Equal(1, bot.SearchMoves);
+        Assert.Equal(0, bot.FallbackMoves);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(2)]
     [InlineData(3)]
