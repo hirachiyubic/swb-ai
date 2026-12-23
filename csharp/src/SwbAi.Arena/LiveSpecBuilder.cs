@@ -119,7 +119,7 @@ public static class LiveSpecBuilder
         }
 
         AddFusions(d, fused, handIds, isMe ? p.Hand : null, p.TurnCount);
-        d["board"] = Board(p, cards);
+        d["board"] = Board(p, cards, GrantedAttackers(s.ActionHistory, seat));
         if (o.Crests) AddCrests(d, p);
 
         // プレイ履歴: actionHistory があればプレイ順とターン、なければ publicSpent（順不同）
@@ -288,9 +288,21 @@ public static class LiveSpecBuilder
 
     private static int DestroyedAtTurnStart(PlayerState p) => p.DestroyedCountAtTurnStart;
 
-    private static JsonArray Board(PlayerState p, CardDb cards)
+    /// <summary>霜天の迅雷・アルベール。9コストのエンハンスで出すと「攻撃時、相手の場全体にダメージ」を持つ。</summary>
+    private const int Albert = 11124110;
+
+    /// <summary>
+    /// 出した順のアルベールが、攻撃時の全体ダメージを持つか（エンハンスで出したか）。state の場には印が出ないので履歴から決める。
+    /// </summary>
+    private static List<bool> GrantedAttackers(List<ActionHistoryEntry>? history, int seat) =>
+        (history ?? []).Where(e => e.Seat == seat && e.Card?.CardId == Albert && e.MoveKind is ("Play" or "PlayEnhanced"))
+            .Select(e => e.MoveKind == "PlayEnhanced").ToList();
+
+    private static JsonArray Board(PlayerState p, CardDb cards, List<bool> albertPlays)
     {
         var board = new JsonArray();
+        // 場に残っているのは新しく出したものからと見て、後ろから対応させる
+        int alberts = p.Board.Count(b => b.Card.CardId == Albert), albert = 0;
         foreach (var b in p.Board)
         {
             if (b.Type == "amulet")
@@ -330,6 +342,11 @@ public static class LiveSpecBuilder
                 ["ambush"] = (b.Keywords & 512) != 0,
             };
             if (b.CantAttack || (b.Keywords & 8192) != 0) u["attack_restrictions"] = new JsonArray("cannot_attack");
+            if (b.Card.CardId == Albert)
+            {
+                int play = albertPlays.Count - alberts + albert++;
+                if (play >= 0 && albertPlays[play] && !b.AbilitiesLost) u["attack_ability_granted"] = true;
+            }
             if (b.AbilitiesLost) u["printed_abilities_removed"] = true;
             if (b.LastWordLost) u["last_words_removed"] = true;
             board.Add(u);

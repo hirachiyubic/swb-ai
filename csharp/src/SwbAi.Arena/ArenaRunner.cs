@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using SwbAi.Core;
 
 namespace SwbAi.Arena;
@@ -21,6 +22,9 @@ public sealed class ArenaRunnerOptions
 
     /// <summary>この時間マッチしなければ諦める。</summary>
     public TimeSpan MatchTimeout { get; init; } = TimeSpan.FromMinutes(30);
+
+    /// <summary>自分の手番ごとの state を「対局ID.jsonl」に残すフォルダ（棋譜の振り返り用）。null なら残さない。</summary>
+    public string? StateDir { get; init; }
 }
 
 /// <summary>マッチング → 盤面取得 → 行動送信 を1局ずつ回す SV AiRENA 接続エージェント。</summary>
@@ -100,6 +104,7 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
                 continue;
             }
             waitSince = lastWaitLog = DateTime.UtcNow;
+            SaveState(gameId, state);
             var t0 = DateTime.UtcNow;
             var next = await ActOnceAsync(gameId, state, ct);
             var took = DateTime.UtcNow - t0;
@@ -115,8 +120,16 @@ public sealed class ArenaRunner(ArenaClient client, IBot bot, CardDb cards, Aren
             else idle = 0;
             state = next;
         }
+        SaveState(gameId, state);
         _finished.Add(gameId);
         return new GameResult(gameId, state.YourSeat, state.Battle.Winner, state.Battle.IsBothLose, state.Battle.TotalTurns, opponent);
+    }
+
+    private void SaveState(string gameId, GameStateResponse state)
+    {
+        if (_opt.StateDir is not { } dir) return;
+        Directory.CreateDirectory(dir);
+        File.AppendAllText(Path.Combine(dir, $"{gameId}.jsonl"), JsonSerializer.Serialize(state, ArenaJson.Options) + "\n");
     }
 
     /// <summary>

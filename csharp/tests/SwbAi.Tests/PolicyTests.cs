@@ -170,6 +170,35 @@ public class TeacherTests
         Assert.Equal(0, bot.FallbackMoves);
     }
 
+    [Theory]
+    [InlineData("PlayEnhanced", true)]
+    [InlineData("Play", false)]
+    public void LiveSpec_MarksAlbertPlayedWithEnhance(string moveKind, bool granted)
+    {
+        // エンハンスで出したアルベールは、state に印がなくても攻撃時の全体ダメージを持つものとして渡す
+        var s = JsonSerializer.Deserialize<GameStateResponse>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "arena_state_sim.json")), ArenaJson.Options)!;
+        var me = s.YourSeat == 0 ? s.Battle.First : s.Battle.Second;
+        me.Board = [new BoardCard { Card = new CardRef { CardId = 11124110 }, Attack = 3, MaxDefense = 5 }];
+        s.ActionHistory = [new ActionHistoryEntry { Seat = s.YourSeat, PlayerTurnCount = me.TurnCount, ActionType = "move", MoveKind = moveKind, Card = new CardRef { CardId = 11124110 } }];
+        var unit = LiveSpecBuilder.BuildNode(s, Cards)["me"]!["board"]![0]!.AsObject();
+        Assert.Equal(granted, unit.ContainsKey("attack_ability_granted"));
+    }
+
+    [Theory]
+    [InlineData(5, false, true)]
+    [InlineData(6, false, false)]
+    [InlineData(5, true, false)]
+    public void Teacher_GivesUpOnlyWhenBoardIsLethal(int life, bool guard, bool expected)
+    {
+        var mine = new List<Unit> { new(0, 10001110, false, 1, 1, 1, guard ? Kw.Guard : Kw.None) };
+        var view = new GameView(Phase.Main, 8, true, new Side(life, 5, 8, 0, 0, false, mine, 3, 10),
+            new Side(20, 0, 8, 0, 0, false, [new Unit(0, 10001110, false, 5, 5, 5, Kw.None)], 3, 10), []);
+        ArenaCandidate[] pool = [new(new Candidate(ActKind.Play), new LegalAction()), new(new Candidate(ActKind.EndTurn), new LegalAction())];
+        Assert.Equal(expected, ArenaTeacherBot.GivesUp(view, pool));
+        Assert.False(ArenaTeacherBot.GivesUp(view, pool[1..]));
+    }
+
     [Fact]
     public void Forecast_SummaryMatchesBetweenSpecAndNativeView()
     {

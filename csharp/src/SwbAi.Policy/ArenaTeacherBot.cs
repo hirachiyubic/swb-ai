@@ -96,6 +96,18 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
                     if (i >= 0)
                     {
                         SearchMoves++;
+                        if (pool[i].Candidate.Kind == ActKind.EndTurn && GivesUp(view, pool))
+                        {
+                            // どの手順でも次に負けると読むと、探索はどれも同じ点と見て何も出さずに終える。相手が見落とすかもしれないので、出せる札は出す
+                            int k = _fallback.Choose(view, pool.Select(p => p.Candidate).ToList());
+                            if (pool[k].Candidate.Kind != ActKind.EndTurn)
+                            {
+                                _log("  次の相手の攻撃で倒される場面。札を残したまま終えず、出せるだけ出します");
+                                _forecast = null;
+                                PlannedChoices = null;
+                                return k;
+                            }
+                        }
                         return i;
                     }
                     _log("  探索の手が AiRENA の合法手と対応しませんでした。RuleBot で選びます");
@@ -121,6 +133,12 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         PlannedChoices = null;
         return _fallback.Choose(view, pool.Select(p => p.Candidate).ToList());
     }
+
+    /// <summary>守護がなく、相手の場の攻撃力だけで倒されるのに、出せる札を残して手番を終えようとしているか。</summary>
+    public static bool GivesUp(GameView view, IReadOnlyList<ArenaCandidate> pool) =>
+        !view.Me.HasGuard
+        && view.Opp.Board.Where(u => !u.IsAmulet).Sum(u => u.Attack) >= view.Me.Life
+        && pool.Any(p => p.Candidate.Kind is ActKind.Play or ActKind.PlayEnhanced or ActKind.PlayAccelerate or ActKind.PlayCrystallize);
 
     private int Search(GameStateResponse state, IReadOnlyList<ArenaCandidate> pool, LiveSpecBuilder.Options opt)
     {

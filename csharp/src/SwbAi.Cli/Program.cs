@@ -151,7 +151,7 @@ try
             var client = new ArenaClient(new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) }, key, agentIndex);
             var bot = MakeBot();
             var runner = new ArenaRunner(client, bot, cards,
-                new ArenaRunnerOptions { RoomKey = opts.GetOrNull("room") },
+                new ArenaRunnerOptions { RoomKey = opts.GetOrNull("room"), StateDir = opts.GetOrNull("state-dir") },
                 msg => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {msg}"), hints);
             if (bot is ArenaTeacherBot tb)
                 runner.GameEnded = _ => Console.WriteLine($"{DateTime.Now:HH:mm:ss}   通算: リーサル計算で倒し切った手番 {tb.LethalTurns}（手 {tb.LethalMoves}）、" +
@@ -214,6 +214,7 @@ try
                          [--search compact=0,node_cap=40000]                    teacher の探索の作り（compact=0 で局面を丸ごと持つ元の探索）
                          [--search lethal_nodes=1000000,lethal_worlds=8]        teacher の探索の前にリーサル計算（このターンで倒し切る手順を探す）
                          [--search second_plan=1]                               後攻のナイトメアの打ち方（1 前のめり、2 キャットまでエクストラPPをためる）
+                         [--state-dir DIR]                                      自分の手番ごとの state を残す（棋譜の振り返り用）
                          [--world-chunk 4]                                      元の探索（compact=0）で一度に探索する世界の数（0 で分けない）
                                                             SV AiRENA で対局（SVA_API_KEY）
                   selfplay [--games N] [--agents 1,2] [--bot-a rule] [--bot-b rule] [--room KEY] [--log-dir results]
