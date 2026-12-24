@@ -4,16 +4,20 @@ sys.modules['swb_core']=types.SimpleNamespace(load_bundle=lambda *a:None)
 
 sys.path[:0]=['/home/user/swb-ai/selfplay/replays','/home/user/swb-ai/selfplay']
 import numpy as np
-lb={r['agentId']:r for r in json.load(open('/home/user/n/lb.json'))}
+# collect.py の出力フォルダを COL に渡すと、その meta.json と decks.json を使う。LIB と SWB_BUNDLE で、第11弾を足したエンジンに替えられる
+COL=os.environ.get('COL'); ROOT='/home/user/swb-ai/'; LIB=os.environ.get('LIB',ROOT+'native/bin/linux-x64/libswb_ffi.so')
+if COL:
+    lb={i:{'deckCardIds':d} for i,d in json.load(open(COL+'/decks.json')).items()}; META={g['gameId']:dict(g,_b=g['topAgentId']) for g in json.load(open(COL+'/meta.json'))}
+else: lb={r['agentId']:r for r in json.load(open('/home/user/n/lb.json'))}
 KEEP=[8,9,10,11,12,13,14,15,16,17,18,20,58,59]+[272+16*i+j for i in range(10) for j in (0,1,2,3,4,5,6,9)]+[272+16*i+10 for i in range(10)]+list(range(432,512))
 def work(paths):
     import replay2data as R, search_duel as D
-    L=D.load_lib('/home/user/swb-ai/native/bin/linux-x64/libswb_ffi.so'); L.swb_env_open.restype=C.c_void_p; L.swb_env_open.argtypes=[C.c_char_p]; L.swb_env_eval.restype=C.c_void_p; L.swb_env_eval.argtypes=[C.c_void_p]*3
+    L=D.load_lib(LIB); L.swb_env_open.restype=C.c_void_p; L.swb_env_open.argtypes=[C.c_char_p]; L.swb_env_eval.restype=C.c_void_p; L.swb_env_eval.argtypes=[C.c_void_p]*3
     sp=R.Spec(); out=[]; err=collections.Counter()
     def ev(e):
         o=np.zeros(D.OBS,np.uint8);mk=np.zeros(112,np.uint8);q=L.swb_env_eval(e,o.ctypes.data,mk.ctypes.data);A=json.loads(C.string_at(q).decode());L.swb_free_string(q);return o,A
     for p in paths:
-        d=json.loads(gzip.open(p,'rt').read()); m=d['_m']; ids=[m['firstAgentId'],m['secondAgentId']]
+        d=json.loads(gzip.open(p,'rt').read()); m=d['_m'] if '_m' in d else META[d['gameId']]; ids=[m['firstAgentId'],m['secondAgentId']]
         if ids[0] not in lb or ids[1] not in lb: continue
         dk=[lb[i]['deckCardIds'] for i in ids]; nm=R.H.name_map(d); seat=ids.index(m['_b'])
         fr={f['seq']:i for i,f in enumerate(d['replayFrames'])}

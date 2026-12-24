@@ -4,7 +4,8 @@
 
 シーズンのランキングが制限中（restricted、本編の稼働前など）なら、何も取らずに終了コード 3 で終わる。
 アリーナのルールが更新されると、それより前の対局は再生できなくなる（409。第10弾は切り替えのあと取れなくなった）。早めに、こまめに取る。
-棋譜は 出力フォルダ/games/<gameId>.json.gz、対局の一覧（レートとクラスつき）は 出力フォルダ/meta.json。
+棋譜は 出力フォルダ/games/<gameId>.json.gz、対局の一覧（レートとクラスつき）は 出力フォルダ/meta.json、
+両者のデッキは 出力フォルダ/decks.json。
 """
 import argparse, collections, gzip, json, os, sys, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -76,7 +77,21 @@ def main():
     (a.out / "games").mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(4) as ex:
         meta = {g["gameId"]: g for gs in ex.map(games_of, chosen) for g in gs}
+    f = a.out / "meta.json"  # 前に集めた対局の分も残す（ランキングが動いて、選ばれなくなるエージェントがいるため）
+    if f.exists():
+        meta = {**{g["gameId"]: g for g in json.loads(f.read_text(encoding="utf-8"))}, **meta}
     (a.out / "meta.json").write_text(json.dumps(list(meta.values()), ensure_ascii=False), encoding="utf-8")
+    # 局面の再現には両者のデッキが要るので、対戦相手のデッキも取っておく
+    f = a.out / "decks.json"
+    decks = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    decks.update({r["agentId"]: r["deckCardIds"] for r in agents if r.get("deckCardIds")})
+    need = sorted({g[k] for g in meta.values() for k in ("firstAgentId", "secondAgentId")} - set(decks))
+    with ThreadPoolExecutor(4) as ex:
+        for i, d in zip(need, ex.map(lambda i: get(f"/agents/{i}/games?pageSize=1"), need)):
+            if (d.get("agent") or {}).get("deckCardIds"):
+                decks[i] = d["agent"]["deckCardIds"]
+    f.write_text(json.dumps(decks), encoding="utf-8")
+    print("デッキ", len(decks), "取れなかった", len([i for i in need if i not in decks]), flush=True)
     # クラスが偏らないよう、クラスごとに順番に並べてから取る
     by = collections.defaultdict(list)
     for g in meta.values():
