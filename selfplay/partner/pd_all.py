@@ -1,5 +1,5 @@
 # 公開対局から、レート下限以上の席の一手ごとに (観測, 合法手, 実際の手, 勝敗) を作る（全クラス）
-#   pd_all.py 出力.npz 秒 レート下限 フォルダ…    カード番号つきの順位表は /home/user/n/lb.json
+#   pd_all.py 出力.npz 秒 レート下限 フォルダ…    カード番号つきの順位表は /home/user/n/lb.json（collect.py で集めた棋譜なら、その出力フォルダを COL に渡す）
 import sys,os,json,gzip,glob,types,random,collections,ctypes as C,multiprocessing as mp,time
 sys.modules['swb_core']=types.SimpleNamespace(load_bundle=lambda *a:None)
 ROOT=os.path.abspath(os.path.join(os.path.dirname(__file__),'..','..')); sys.path[:0]=[ROOT+'/selfplay/replays',ROOT+'/selfplay']
@@ -23,14 +23,16 @@ def conv(R,d,l,seat,dk):
 def work(a):
     paths,t1,lo=a
     import search_duel as D, replay2data as R
-    lb={r['agentId']:r['deckCardIds'] for r in json.load(open('/home/user/n/lb.json')) if r.get('deckCardIds')}
+    col=os.environ.get('COL')  # collect.py の出力フォルダ。あればその meta.json と decks.json を使う
+    if col: lb=json.load(open(col+'/decks.json')); meta={g['gameId']:g for g in json.load(open(col+'/meta.json'))}
+    else: lb={r['agentId']:r['deckCardIds'] for r in json.load(open('/home/user/n/lb.json')) if r.get('deckCardIds')}
     L=D.load_lib(LIB); L.swb_env_open.restype=C.c_void_p; L.swb_env_open.argtypes=[C.c_char_p]; L.swb_env_eval.restype=C.c_void_p; L.swb_env_eval.argtypes=[C.c_void_p]*3
     sp=R.Spec(); X=[]; Y=[]; err=collections.Counter()
     for p in paths:
         if time.time()>t1: break
         try: d=json.loads(gzip.open(p,'rt').read())
         except Exception: err['read']+=1; continue
-        m=d['_m']; ids=[m['firstAgentId'],m['secondAgentId']]
+        m=d['_m'] if '_m' in d else meta[d['gameId']]; ids=[m['firstAgentId'],m['secondAgentId']]
         if ids[0] not in lb or ids[1] not in lb: err['deck']+=1; continue
         dk=[lb[i] for i in ids]; nm=R.H.name_map(d); rt=[m['firstAgentRating'] or 0,m['secondAgentRating'] or 0]; c=[cls(x) for x in dk]
         for l in d['logs']:

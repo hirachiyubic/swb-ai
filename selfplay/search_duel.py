@@ -64,7 +64,7 @@ def load_lib(path: str | None):
     lib.swb_env_status.argtypes = [C.c_void_p]
     lib.swb_env_turn.restype = C.c_int64
     lib.swb_env_turn.argtypes = [C.c_void_p]
-    if lib.swb_load_bundle(str(ROOT / "data/swb_bundle.json").encode()) != 0:
+    if lib.swb_load_bundle(os.environ.get("SWB_BUNDLE", str(ROOT / "data/swb_bundle.json")).encode()) != 0:
         raise RuntimeError("bundle: " + last_error(lib))
     return lib
 
