@@ -58,6 +58,18 @@ public class ArenaTests
         Assert.True((bool)Unit()["attacked"]!);
     }
 
+    /// <summary>このターンのアクトだけをエンジンに渡す（前のターンのものと相手のものは数えない）。</summary>
+    [Fact]
+    public void AmuletsActivatedThisTurnComeFromHistory()
+    {
+        var s = State("arena_state_main.json");
+        int turn = s.Battle.Second.TurnCount;
+        ActionHistoryEntry Act(int seat, int t) => new() { Seat = seat, PlayerTurnCount = t, ActionType = "move", MoveKind = "Act", Card = new CardRef { CardId = 90001210 } };
+        s.ActionHistory = [Act(1, turn - 1), Act(0, turn), Act(1, turn)];
+        var me = LiveSpecBuilder.BuildNode(s, Cards)["me"]!;
+        Assert.Equal(new[] { 90001210 }, me["amulets_activated_this_turn"]!.AsArray().Select(x => (int)x!));
+    }
+
     [Fact]
     public void CandidatesSkipExtraPpAndRuleBotFindsLethal()
     {

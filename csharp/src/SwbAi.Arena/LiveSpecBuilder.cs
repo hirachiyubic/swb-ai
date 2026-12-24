@@ -128,6 +128,7 @@ public static class LiveSpecBuilder
         bool superEvolvedNow = false;
         int evolvedMatch = 0;
         var attackers = new JsonArray();
+        var activated = new JsonArray(); // このターンにアクトした札。「ノー・ライフの問答」などが見る
         if (s.ActionHistory is { } hist)
         {
             foreach (var e in hist.Where(e => e.Seat == seat && e.ActionType == "move"))
@@ -138,6 +139,7 @@ public static class LiveSpecBuilder
                 if (e.MoveKind is "Evolve" or "SuperEvolve") evolvedMatch++;
                 if (e.MoveKind == "SuperEvolve" && now) superEvolvedNow = true;
                 if (e.MoveKind is "Attack" or "AttackLeader" && now && e.Card is { } a) attackers.Add(a.CardId);
+                if (e.MoveKind == "Act" && now && e.Card is { } act) activated.Add(act.CardId);
             }
         }
         else
@@ -147,6 +149,7 @@ public static class LiveSpecBuilder
         if (superEvolvedNow) d["super_evolved_this_turn"] = true;
         if (evolvedMatch > 0) d["followers_evolved_this_match"] = evolvedMatch;
         if (attackers.Count > 0) d["attackers_this_turn"] = attackers;
+        if (activated.Count > 0) d["amulets_activated_this_turn"] = activated;
         d["played"] = Ids(played.Select(x => x.Card));
 
         // 場に出たフォロワー（プレイで出したものだけ分かる）
