@@ -188,9 +188,12 @@ def sample(logits: torch.Tensor, gen: torch.Generator) -> torch.Tensor:
     return (logits - torch.log(-torch.log(u))).argmax(1)
 
 
-def atomic_save(obj, path: Path) -> None:
+def atomic_save(obj, path: Path, keep: Path | None = None) -> None:
+    """途中で切れても壊れたファイルを残さない。keep を渡すと、いまのファイルをその名前で残してから置き換える。"""
     tmp = path.with_name(path.name + ".tmp")
     torch.save(obj, tmp)
+    if keep is not None and path.exists():
+        os.replace(path, keep)
     os.replace(tmp, path)
 
 
@@ -352,6 +355,8 @@ def main() -> None:
     ap.add_argument("--ent-start", type=float, default=1e-3, help="エントロピー係数（はじめ）")
     ap.add_argument("--ent-end", type=float, default=1e-4, help="エントロピー係数（--ent-anneal 更新後。1位の値）")
     ap.add_argument("--ent-anneal", type=int, default=3000)
+    ap.add_argument("--anneal-games", type=float, default=0, help="エントロピー係数と学習率を、更新回数ではなく通算の対局数で下げる。この対局数で --ent-end・--lr-end に着く（段階14）")
+    ap.add_argument("--lr-end", type=float, default=0, help="--anneal-games で下げきったときの学習率（0 = 下げない）")
     ap.add_argument("--max-grad-norm", type=float, default=1.0)
     ap.add_argument("--past-frac", type=float, default=0.2, help="過去の自分と戦う局の割合")
     ap.add_argument("--fixed-opp", type=Path, help="過去の自分の代わりに、いつもこの方策（.pt）を相手にする（段階9。割合は --past-frac）")
@@ -372,6 +377,7 @@ def main() -> None:
     ap.add_argument("--save-every", type=int, default=50)
     ap.add_argument("--log-every", type=int, default=10)
     ap.add_argument("--max-minutes", type=float, default=0, help="この時間で保存して止める（0 = 無制限）")
+    ap.add_argument("--max-games", type=float, default=0, help="通算の対局数の上限（0 = 無制限）。保存して止める")
     ap.add_argument("--max-updates", type=int, default=0, help="通算の更新回数の上限（0 = 無制限）")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--device", default="", help="cuda / cpu（既定は GPU があれば cuda）")
@@ -398,12 +404,19 @@ def main() -> None:
         print(f"相手デッキのクラスの割合（--class-boost {args.class_boost}）: {apply_class_boost(decks, args.class_boost)}", flush=True)
 
     # ---- 開始点（再開 or BC）
-    last = args.ckpt / "last.pt"
+    last, prev = args.ckpt / "last.pt", args.ckpt / "last_prev.pt"
     state = None
-    if last.exists():
-        state = torch.load(last, map_location="cpu", weights_only=False)
+    for f in (last, prev):  # last.pt が無いか壊れていたら（保存の途中で切れたとき）、1 つ前の保存から続ける
+        if state is None and f.exists():
+            try:
+                state = torch.load(f, map_location="cpu", weights_only=False)
+            except Exception as e:
+                print(f"※ {f.name} が読めませんでした（{type(e).__name__}）", flush=True)
+    if state is None and (last.exists() or prev.exists()):
+        raise SystemExit("last.pt も last_prev.pt も読めません。始めからやり直すと学習が消えるので止めます")
+    if state is not None:
         hidden, hidden2 = state["hidden"], state["hidden2"]
-        print(f"last.pt から再開: 更新 {state['update']:,} 回目、対局 {state['games']:,}", flush=True)
+        print(f"前回の保存から再開: 更新 {state['update']:,} 回目、対局 {state['games']:,}", flush=True)
     else:
         if not args.init:
             raise SystemExit("--init に BC の best.pt を指定してください（再開なら --ckpt に last.pt が必要）")
@@ -511,9 +524,11 @@ def main() -> None:
                      "opt_steps": opt_steps, "best": best, "rng": rng.getstate(), "hidden": hidden, "hidden2": hidden2,
                      "plus": plus.state_dict() if plus is not None else None, "opt_plus": opt_plus.state_dict() if plus is not None else None,
                      "plus_warm": plus.warm_done if plus is not None else 0, "pfsp": pfsp.stats,
-                     "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}}, last)
+                     "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}}, last, prev)
         atomic_save(policy_ckpt(net, hidden, hidden2, {"update": update, "games": games_total}), args.ckpt / "policy_latest.pt")
         hist_f.flush()
+        with open(args.ckpt / "progress.jsonl", "a") as f:  # 保存できた所までの通算（history.jsonl には、保存前に切れた分も残る）
+            f.write(json.dumps({"games": games_total, "update": update, "time": time.time()}) + "\n")
         if final:
             for src, name in (("policy_latest.pt", "ppo_policy.onnx"), ("policy_best.pt", "ppo_policy_best.onnx")):
                 if (args.ckpt / src).exists():
@@ -528,6 +543,9 @@ def main() -> None:
     while True:
         if deadline is not None and time.time() >= deadline:
             stop_reason = f"--max-minutes（{args.max_minutes:g} 分）に達した"
+            break
+        if args.max_games and games_total >= args.max_games:
+            stop_reason = f"--max-games（{args.max_games:,.0f} 局）に達した"
             break
         if args.max_updates and update >= args.max_updates:
             stop_reason = f"--max-updates（{args.max_updates:,}）に達した"
@@ -652,7 +670,9 @@ def main() -> None:
         f_logp, f_adv, f_ret, f_val = b_logp.reshape(-1), adv.reshape(-1), ret.reshape(-1), b_val.reshape(-1)
         f_orc = b_orc.reshape(-1, b_orc.shape[-1]) if b_orc is not None else None
         f_upgo = upgo.reshape(-1) if upgo is not None else None
-        ent_coef = args.ent_end + (args.ent_start - args.ent_end) * max(0.0, 1.0 - update / max(1, args.ent_anneal))
+        rest = max(0.0, 1.0 - (games_total / args.anneal_games if args.anneal_games else update / max(1, args.ent_anneal)))  # 1 → 0
+        ent_coef = args.ent_end + (args.ent_start - args.ent_end) * rest
+        lr_now = args.lr_end + (args.lr - args.lr_end) * rest if args.anneal_games and args.lr_end else args.lr
         stats = {"pg": 0.0, "vf": 0.0, "ent": 0.0, "kl": 0.0, "clipfrac": 0.0, "vf_oracle": 0.0, "threat": 0.0, "upgo": 0.0, "kl_ref": 0.0, "kl_old": 0.0}
         n_mb = 0
         for _ in range(args.epochs):
@@ -706,7 +726,7 @@ def main() -> None:
                 if not warming:  # 価値ネットのウォームアップ中は方策を動かさない
                     loss = loss + pg - ent_coef * ent
                 for g in opt.param_groups:
-                    g["lr"] = args.lr * min(1.0, (opt_steps + 1) / max(1, args.warmup))
+                    g["lr"] = lr_now * min(1.0, (opt_steps + 1) / max(1, args.warmup))
                 opt.zero_grad(set_to_none=True)
                 if opt_plus is not None:
                     opt_plus.zero_grad(set_to_none=True)
@@ -774,6 +794,8 @@ def main() -> None:
             if ref_old is not None:
                 extra_log += f"｜いままでのデッキの打ち方のずれ {row['kl_old']:.4f}"
             left = f"｜止めるまで {hm(deadline - time.time())}" if deadline else ""
+            if args.anneal_games and games_log:
+                left += f"｜{args.anneal_games / 1e6:g}M 局まで {hm((args.anneal_games - games_total) * dt / games_log)}"
             print(f"[{jst()}] 更新 {update:,}｜通算 {games_total / 1e6:.2f}M 局・{samples_total / 1e6:.1f}M 判断｜"
                   f"{games_log / dt:,.0f} 局/秒｜席0の勝率 {s0:.1%}・平均 {mt:.1f} ターン{vt}｜"
                   f"エントロピー {row['ent']:.3f}・KL {row['kl']:.4f}・clip {row['clipfrac']:.2f}・価値の説明率 {ev:.2f}"
