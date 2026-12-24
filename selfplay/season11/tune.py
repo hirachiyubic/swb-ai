@@ -3,7 +3,7 @@
     python -B selfplay/season11/tune.py 元.onnx 出力.onnx データ.npz... [--lr 1e-5,3e-5,1e-4] [--epochs 3] [--anchor 1.0]
 
 局ごとに5つに分けて、学んでいない局での当たり具合（対数損失、勝敗の的中）を元のモデルと比べ、一番よい学習率で全データから作る。
-どの学習率でも元よりよくならなければ、出力を書かない。--anchor は元のモデルの出力から離れすぎを抑える強さ（昔のカードの読みを壊さないため）。
+どの学習率でも元よりよくならなければ、出力を書かない。--mask で一部の入力を隠せる（そのときも --anchor は隠す前の元のモデルの出力に寄せる）。--anchor は元のモデルの出力から離れすぎを抑える強さ（昔のカードの読みを壊さないため）。
 """
 import argparse
 
@@ -36,9 +36,16 @@ def predict(net, x):
         return torch.cat([net(x[i:i + 2048]) for i in range(0, len(x), 2048)])
 
 
-def fit(path, x, y, w, old, lr, epochs, anchor, seed=0):
+def hide(net, mask):
+    """mask が 0 の入力を見ないようにする（1層目の重みの列を 0 にするので、書き出したモデルにもそのまま残る）。"""
+    if mask is not None:
+        net.a.weight.data[:, mask == 0] = 0
+    return net
+
+
+def fit(path, x, y, w, old, lr, epochs, anchor, seed=0, mask=None):
     torch.manual_seed(seed)
-    net = Net(path)
+    net = hide(Net(path), mask)
     opt = torch.optim.Adam(net.parameters(), lr=lr)
     steps, k = epochs * -(-len(x) // 256), 0
     for _ in range(epochs):
@@ -51,6 +58,7 @@ def fit(path, x, y, w, old, lr, epochs, anchor, seed=0):
             opt.zero_grad()
             loss.backward()
             opt.step()
+            hide(net, mask)
             k += 1
     return net
 
@@ -67,9 +75,11 @@ def main():
     ap.add_argument("--lr", default="1e-5,3e-5,1e-4")
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--anchor", type=float, default=0.3)
+    ap.add_argument("--mask", help="入力を使う(1)か隠す(0)かの .npy。実戦の state からは作れない入力（履歴など）を隠して学び直すとき")
     ap.add_argument("--threads", type=int, default=2)
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
+    mask = torch.tensor(np.load(a.mask)) if a.mask else None
     xs, ys, gs, n = [], [], [], 0
     for f in a.data:
         z = np.load(f)
@@ -89,7 +99,7 @@ def main():
         z = torch.zeros(len(x))
         for f in range(5):
             t, h = torch.tensor(fold != f), torch.tensor(fold == f)
-            z[h] = predict(fit(a.base, x[t], y[t], w[t], old[t], lr, a.epochs, a.anchor), x[h])
+            z[h] = predict(fit(a.base, x[t], y[t], w[t], old[t], lr, a.epochs, a.anchor, mask=mask), x[h])
         s = score(z, y)
         print(f"lr {lr:g}  損失{s[0]:.4f} 的中{s[1]:.3f}", flush=True)
         if best is None or s[0] < best[0]:
@@ -97,7 +107,7 @@ def main():
     if best[0] >= base[0]:
         print("元よりよくならなかったので書き出しません")
         return
-    net = fit(a.base, x, y, w, old, best[1], a.epochs, a.anchor)
+    net = fit(a.base, x, y, w, old, best[1], a.epochs, a.anchor, mask=mask)
     m = onnx.load(a.base)
     new = {key + "." + part: getattr(getattr(net, name), part) for name, key in LAYERS for part in ("weight", "bias")}
     for i in m.graph.initializer:

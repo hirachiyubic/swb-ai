@@ -12,6 +12,8 @@ Python から使うときは `SWB_FFI=native/bin/linux-x64/libswb_ffi.so` を渡
 | `strong.py` | レートの高い相手のデッキと、ターンごとの動き |
 | `duel11.py` | 手元の対局で、ルールBot・探索Bot・モデルの組み合わせを比べる。`--save` で学習用の局面を残す |
 | `ladder_data.py` | 実戦の state を学習用の局面にする |
+| `average.py` | 価値モデル2つの出力を平均する1つの .onnx にする |
+| `live_mask.npy` | 実戦の state からは作れない入力（履歴、消滅、登場など489個）を 0 にした表。`tune.py --mask` に渡す |
 | `legalcheck.py` | 実戦の state で、AiRENA が許した手とエンジンが見ている手を突き合わせる。見落としの検査 |
 | `tune.py` | 価値モデルを軽く学び直す。局ごとの5分割で、元より当たらなければ書き出さない |
 

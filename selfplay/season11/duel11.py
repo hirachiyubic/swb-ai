@@ -4,6 +4,8 @@
         --a rule --a search:4/16:allclass.onnx:0.5 --foe search:4/16:allclass.onnx:0.5 --games 46 [--save out_dir]
 
 探索の設定の最後に `,pass=0.02` を付けると、終える手との差がそれ以内の札は出す。
+`arena:Botフォルダ:世界数/ビーム幅:モデル:α:マリガン表` は、C# の Bot に AiRENA 形式の局面を渡す（実戦と同じ経路）。直接の探索と勝率が違えば、
+局面の変換で何かが落ちている。
 Bot の書き方は `rule`（デッキに stage10 の方針があればそれ、なければ標準）か `search:世界数/ビーム幅[,設定=値]:モデル:α`（モデルなしは `-`）。
 decks11.json は {"名前": {"cards": [40枚], "class_id": n}}。mine 以外の全デッキを相手に、先後を入れ替えて順に当てる。
 swb_core（Python）と swb_ffi に同じ種の対局を持たせ、同じ手で同時に進める。--save で各手番の初めの観測と勝敗を残す（価値の学習用）。
@@ -26,8 +28,9 @@ BUNDLE = str(ROOT / "data" / "swb_bundle.json")
 
 
 def start():
-    global D, P, R, LIB, BOOK, MODELS, PLANS
+    global A, D, P, R, LIB, BOOK, MODELS, PLANS
     os.environ["RAYON_NUM_THREADS"] = "1"
+    import arena_sim as A
     import plans as P
     import rulebot as R
     import search_duel as D
@@ -39,6 +42,16 @@ def make(spec, seed, name, foe_class, foe_cards):
     if spec == "rule":
         bot = R.RuleBot(BOOK, PLANS[name]["plan"] if name in PLANS else P.Plan())
         return lambda game, env: bot.act(game), lambda: None
+    if spec.startswith("arena:"):
+        _, folder, cfg, model, alpha, mulligan = spec.split(":")
+        worlds, beam = cfg.split("/")
+        bot = A.ArenaProcessBot(f"dotnet {folder}/swbai.dll stdio --bot teacher --worlds {worlds} --beam {beam} --value-model {model} "
+                                f"--value-alpha {alpha} --mulligan {mulligan} --search lethal_nodes=100000,lethal_worlds=2,lethal_ms=3000")
+
+        def act(game, env):
+            acts = game.legal_actions()
+            return acts[bot.decide(game, game.decision_player, acts)]
+        return act, bot.proc.kill
     _, cfg, model, alpha = spec.split(":")
     cfg, _, margin = cfg.partition(",pass=")
     if model != "-" and model not in MODELS:
@@ -76,6 +89,8 @@ def match(job):
     game = R.sc.new_game(*pair[0], *pair[1], seed, first)
     env = LIB.swb_game_new(D.ids(pair[0][0]), pair[0][1], D.ids(pair[1][0]), pair[1][1], seed, first)
     bots = [make(s, seed * 2 + i + 1, n, pair[1 - i][1], pair[1 - i][0]) for i, (s, n) in enumerate(sides)]
+    A.HISTORY.clear()
+    A.DECKS[:] = [list(pair[0][0]), list(pair[1][0])]
     obs, seats, seen = [], [], set()
     for _ in range(2000):
         if game.terminated or game.truncated:
@@ -86,6 +101,7 @@ def match(job):
             obs.append(np.frombuffer(game.observation_v4(), np.uint8))
             seats.append(seat)
         a = bots[seat][0](game, env)
+        A.record(game, seat, a)
         game.step(a)
         if LIB.swb_env_step(env, a) != 0:
             raise RuntimeError(D.last_error(LIB))
