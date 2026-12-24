@@ -30,6 +30,15 @@ public static class Decks
         [11024110] = 3,
     };
 
+    /// <summary>上の Royal から「二等分の日常」2枚と「リライブリライフ」1枚を抜き、第11弾の「銀世界の烈火・ティナ」を3枚入れたもの。
+    /// 第11弾の強いデッキ14種と手元で84戦して57勝（元の Royal は54勝、スノーマンは48勝）。</summary>
+    public static readonly IReadOnlyDictionary<int, int> RoyalTina = new Dictionary<int, int>
+    {
+        [10021110] = 2, [10624110] = 2, [10624120] = 3, [10724110] = 3, [10724120] = 3,
+        [10804110] = 2, [10824110] = 3, [10924120] = 1, [11003210] = 3, [11021110] = 3,
+        [11022110] = 3, [11023110] = 3, [11023310] = 3, [11024110] = 3, [11123110] = 3,
+    };
+
     /// <summary>SV AiRENA 上位のビショップ「きんちゃく」（レート 2001、ランキング 12 位）と同じ40枚（2026-12-21 時点）。
     /// 上位50体のビショップ7体のうち4体がほぼ同じ構成（35〜40枚が共通）の「地害の兎」型。</summary>
     public static readonly IReadOnlyDictionary<int, int> Bishop = new Dictionary<int, int>
@@ -88,6 +97,7 @@ public static class Decks
         "nemesis" => Nemesis,
         "nightmare" => Nightmare,
         "royal" => Royal,
+        "royal-tina" => RoyalTina,
         "bishop" => Bishop,
         "nightmare11" => Nightmare11,
         "royal-snow" => RoyalSnow,
@@ -216,7 +226,7 @@ public static class Decks
         "nightmare" => NightmareMulligan,
         "nightmare11" => Nightmare11Mulligan,
         "royal-snow" => RoyalSnowMulligan,
-        "royal" => null, // 専用の表はまだない。コスト3以下を残す
+        "royal" or "royal-tina" => null, // 専用の表はまだない。コスト3以下を残す
         "royal-enhance" => RoyalEnhanceMulligan,
         "nightmare11-mid" => Nightmare11MidMulligan,
         "nightmare11-revive" => NightmareMulligan, // 核になる札が第10弾の40枚と同じなので、相手クラス別の表もそのまま使う

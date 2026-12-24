@@ -44,7 +44,13 @@ def make(spec, seed, name, foe_class, foe_cards):
     if model != "-" and model not in MODELS:
         MODELS[model] = D.Model(model, 1)
     bot = D.Bot(LIB, cfg, seed, MODELS.get(model), float(alpha), foe_class, foe_cards)
-    return (lambda game, env: no_pass(bot, env, float(margin))) if margin else (lambda game, env: bot.act(env)), bot.close
+    # `0.02/0.06/0.5` は、残り PP が 0〜3 / 4〜5 / 6以上 のときの幅（C# と同じ段）
+    steps = [float(x) for x in margin.split("/")] if margin else []
+
+    def width(game):
+        pp = json.loads(R.sc.live_view(game, game.decision_player, 0))["me"]["pp"]
+        return steps[min(len(steps) - 1, 2 if pp >= 6 else 1 if pp >= 4 else 0)]
+    return (lambda game, env: no_pass(bot, env, width(game))) if margin else (lambda game, env: bot.act(env)), bot.close
 
 
 def no_pass(bot, env, margin):

@@ -120,6 +120,7 @@ public class DeckTests
     [InlineData("nemesis")]
     [InlineData("nightmare")]
     [InlineData("royal")]
+    [InlineData("royal-tina")]
     [InlineData("bishop")]
     [InlineData("nightmare11")]
     [InlineData("royal-snow")]
