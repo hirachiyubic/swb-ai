@@ -41,6 +41,23 @@ public class ArenaTests
         Assert.Equal(4, v.Opp.HandCount);
     }
 
+    /// <summary>3回攻撃のベルテゾールが1回攻撃したあと、残り2回をエンジンに渡す。渡さずに勝ちを逃した対局があった。</summary>
+    [Fact]
+    public void MultiAttackFollowerKeepsRemainingAttacks()
+    {
+        var s = State("arena_state_main.json");
+        var unit = s.Battle.Second.Board[0];
+        s.LegalActions.Clear();
+        unit.AttacksThisTurn = 1;
+        System.Text.Json.Nodes.JsonNode Unit() => LiveSpecBuilder.BuildNode(s, Cards)["me"]!["board"]![0]!;
+        Assert.True((bool)Unit()["attacked"]!);
+        unit.Card.CardId = 10924120;
+        Assert.False((bool)Unit()["attacked"]!);
+        Assert.Equal(2, (int)Unit()["attacks_remaining"]!);
+        unit.AttacksThisTurn = 3;
+        Assert.True((bool)Unit()["attacked"]!);
+    }
+
     [Fact]
     public void CandidatesSkipExtraPpAndRuleBotFindsLethal()
     {

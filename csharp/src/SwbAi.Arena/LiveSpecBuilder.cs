@@ -119,7 +119,8 @@ public static class LiveSpecBuilder
         }
 
         AddFusions(d, fused, handIds, isMe ? p.Hand : null, p.TurnCount);
-        d["board"] = Board(p, cards, GrantedAttackers(s.ActionHistory, seat), GabrielCounts(s.ActionHistory, seat, cards));
+        d["board"] = Board(p, cards, GrantedAttackers(s.ActionHistory, seat), GabrielCounts(s.ActionHistory, seat, cards),
+            isMe ? [.. s.LegalActions.Where(a => a.MoveKind is "Attack" or "AttackLeader").Select(a => a.Index ?? -1)] : []);
         if (o.Crests) AddCrests(d, p);
 
         // プレイ履歴: actionHistory があればプレイ順とターン、なければ publicSpent（順不同）
@@ -315,14 +316,31 @@ public static class LiveSpecBuilder
         return counts;
     }
 
-    private static JsonArray Board(PlayerState p, CardDb cards, List<bool> albertPlays, List<int> gabrielCounts)
+    /// <summary>1ターンに2回以上攻撃できる札と、その回数（swb_bundle.json の attacks_per_turn）。</summary>
+    private static readonly Dictionary<int, int> MultiAttack = new()
+    {
+        [10411110] = 2, [10614110] = 2, [10123110] = 2, [10114120] = 2, [10154120] = 3, [10924120] = 3, [11061120] = 2,
+    };
+
+    /// <summary>
+    /// このターンにあと何回攻撃できるか。一度攻撃しただけで「攻撃済み」と渡すと、ベルテゾール（3回攻撃）の残りの攻撃が
+    /// エンジンから見えなくなり、倒し切れる場面でターンを終えてしまう。札の効果で回数が増えた分は、AiRENA が攻撃の手を出しているかで見る。
+    /// </summary>
+    private static int AttacksLeft(BoardCard b, int index, HashSet<int> canAttack)
+    {
+        int limit = b.AbilitiesLost ? 1 : MultiAttack.GetValueOrDefault(b.Card.CardId, 1);
+        return Math.Max(limit - b.AttacksThisTurn, canAttack.Contains(index) ? 1 : 0);
+    }
+
+    private static JsonArray Board(PlayerState p, CardDb cards, List<bool> albertPlays, List<int> gabrielCounts, HashSet<int> canAttack)
     {
         var board = new JsonArray();
         // 場に残っているのは新しく出したものからと見て、後ろから対応させる
         int alberts = p.Board.Count(b => b.Card.CardId == Albert), albert = 0;
         int gabriels = p.Board.Count(b => b.Card.CardId == Gabriel), gabriel = 0;
-        foreach (var b in p.Board)
+        for (int i = 0; i < p.Board.Count; i++)
         {
+            var b = p.Board[i];
             if (b.Type == "amulet")
             {
                 var a = new JsonObject { ["kind"] = "amulet", ["card"] = b.Card.CardId, ["activated"] = b.ActedThisTurn };
@@ -343,6 +361,7 @@ public static class LiveSpecBuilder
                 if (now && !was) kw.Add(name);
                 if (!now && was) removed.Add(name);
             }
+            int left = AttacksLeft(b, i, canAttack);
             var u = new JsonObject
             {
                 ["kind"] = "unit",
@@ -351,7 +370,7 @@ public static class LiveSpecBuilder
                 ["hp"] = Math.Max(1, b.MaxDefense - b.Damage),
                 ["max_hp"] = Math.Max(1, b.MaxDefense),
                 ["summoned_this_turn"] = b.PlayedThisTurn,
-                ["attacked"] = b.AttacksThisTurn > 0,
+                ["attacked"] = left <= 0,
                 ["evolved"] = b.IsEvolved || b.IsSuperEvolved,
                 ["super_evolved"] = b.IsSuperEvolved,
                 ["kw"] = kw,
@@ -359,6 +378,7 @@ public static class LiveSpecBuilder
                 ["barrier"] = (b.Keywords & 32) != 0 ? 1 : 0,
                 ["ambush"] = (b.Keywords & 512) != 0,
             };
+            if (b.AttacksThisTurn > 0 && left > 0) u["attacks_remaining"] = left;
             if (b.CantAttack || (b.Keywords & 8192) != 0) u["attack_restrictions"] = new JsonArray("cannot_attack");
             if (b.Card.CardId == Albert)
             {
