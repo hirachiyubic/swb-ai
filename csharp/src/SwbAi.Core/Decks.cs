@@ -56,6 +56,30 @@ public static class Decks
         [11122120] = 3, [11123110] = 3, [11123310] = 3, [11124110] = 3, [11124120] = 3,
     };
 
+    /// <summary>エンハンスロイヤル。ランクマでレート1906まで上がり、こちらに6戦6勝した enhance-royal-a の40枚（2026-12-23）。</summary>
+    public static readonly IReadOnlyDictionary<int, int> RoyalEnhance = new Dictionary<int, int>
+    {
+        [10622110] = 2, [10622310] = 3, [10623110] = 3, [10623310] = 3, [10624110] = 3,
+        [10624120] = 3, [10722310] = 1, [10822310] = 1, [11103110] = 3, [11121310] = 3,
+        [11122120] = 3, [11123110] = 3, [11123310] = 3, [11124110] = 3, [11124120] = 3,
+    };
+
+    /// <summary>復活寄りの第11弾ナイトメア。レート1797の midrange-nightmare-a の40枚（2026-12-23）。</summary>
+    public static readonly IReadOnlyDictionary<int, int> Nightmare11Mid = new Dictionary<int, int>
+    {
+        [10751120] = 2, [10752110] = 3, [10753310] = 2, [10754110] = 3, [10754120] = 3,
+        [10851120] = 3, [10951120] = 3, [10952110] = 3, [10954110] = 3, [10954120] = 3,
+        [11054110] = 1, [11054120] = 3, [11103110] = 2, [11154110] = 3, [11154120] = 3,
+    };
+
+    /// <summary>第11弾環境の復活ナイトメア。レート1612の edamame の40枚（2026-12-23）。手元で強い14デッキに84戦64勝と、試した中で一番勝った。</summary>
+    public static readonly IReadOnlyDictionary<int, int> Nightmare11Revive = new Dictionary<int, int>
+    {
+        [10052110] = 3, [10751120] = 3, [10752110] = 3, [10753310] = 3, [10754110] = 3,
+        [10754120] = 3, [10854110] = 1, [10854120] = 1, [10951120] = 3, [10952110] = 3,
+        [10954110] = 3, [10954120] = 3, [11002110] = 3, [11054110] = 2, [11054120] = 3,
+    };
+
     public const int NemesisClassId = 7;
 
     /// <summary>名前（nemesis / nightmare / royal / bishop / nightmare11 / royal-snow）からデッキを引く。</summary>
@@ -67,7 +91,10 @@ public static class Decks
         "bishop" => Bishop,
         "nightmare11" => Nightmare11,
         "royal-snow" => RoyalSnow,
-        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop / nightmare11 / royal-snow のどれかです（{name}）"),
+        "royal-enhance" => RoyalEnhance,
+        "nightmare11-mid" => Nightmare11Mid,
+        "nightmare11-revive" => Nightmare11Revive,
+        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop / nightmare11 / royal-snow / royal-enhance / nightmare11-mid / nightmare11-revive のどれかです（{name}）"),
     };
 
     /// <summary>
@@ -99,6 +126,20 @@ public static class Decks
     {
         [11122110] = 2, [11124120] = 1, [11123110] = 1, [11103110] = 1, [11104120] = 1,
         [10021110] = 1, [11123310] = 1, [11121310] = 1, [10721310] = 1,
+    };
+
+    /// <summary>エンハンスロイヤルのマリガンで残す枚数。enhance-royal-a が序盤に使っていた札（天剣・行軍・モニカ・リーシャ＆ナノ・ティナ）を中心にした。</summary>
+    public static readonly IReadOnlyDictionary<int, int> RoyalEnhanceMulligan = new Dictionary<int, int>
+    {
+        [10623310] = 1, [10622310] = 1, [10624120] = 1, [11123310] = 1, [11124120] = 1,
+        [11123110] = 1, [11103110] = 1, [11121310] = 1,
+    };
+
+    /// <summary>復活寄りの第11弾ナイトメアのマリガンで残す枚数。序盤のフォロワーと、2コストで置ける大佐、軸になる中盤の札を1枚ずつ。</summary>
+    public static readonly IReadOnlyDictionary<int, int> Nightmare11MidMulligan = new Dictionary<int, int>
+    {
+        [10952110] = 2, [11054120] = 2, [11154120] = 2, [10951120] = 1, [10851120] = 1,
+        [10751120] = 1, [10753310] = 1, [10752110] = 1, [11103110] = 1,
     };
 
     /// <summary>
@@ -175,8 +216,11 @@ public static class Decks
         "nightmare" => NightmareMulligan,
         "nightmare11" => Nightmare11Mulligan,
         "royal-snow" => RoyalSnowMulligan,
+        "royal-enhance" => RoyalEnhanceMulligan,
+        "nightmare11-mid" => Nightmare11MidMulligan,
+        "nightmare11-revive" => NightmareMulligan, // 核になる札が第10弾の40枚と同じなので、相手クラス別の表もそのまま使う
         "cost" => null,
-        _ => throw new ArgumentException($"--mulligan は nightmare / nightmare11 / royal-snow / cost のどれかです（{name}）"),
+        _ => throw new ArgumentException($"--mulligan は nightmare / nightmare11 / royal-snow / royal-enhance / nightmare11-mid / nightmare11-revive / cost のどれかです（{name}）"),
     };
 
     public static List<int> Expand(IReadOnlyDictionary<int, int> deck) =>

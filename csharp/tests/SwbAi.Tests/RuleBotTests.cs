@@ -121,6 +121,11 @@ public class DeckTests
     [InlineData("nightmare")]
     [InlineData("royal")]
     [InlineData("bishop")]
+    [InlineData("nightmare11")]
+    [InlineData("royal-snow")]
+    [InlineData("royal-enhance")]
+    [InlineData("nightmare11-mid")]
+    [InlineData("nightmare11-revive")]
     public void Deck_Has40KnownCardsAndAtMost3Copies(string name)
     {
         var deck = Decks.ByName(name);
