@@ -121,12 +121,15 @@ def main():
     ap.add_argument("--only", default="", help="相手デッキの名前（カンマ区切り）。省略で全部")
     ap.add_argument("--games", type=int, default=46)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--second", action="store_true", help="mine がいつも後攻。--games がそのまま後攻の局数になる")
     ap.add_argument("--workers", type=int, default=os.cpu_count())
     ap.add_argument("--save")
     x = ap.parse_args()
     decks = json.loads(Path(x.decks).read_text(encoding="utf-8"))
     foes = [n for n in decks if n != x.mine and (not x.only or n in x.only.split(","))]
-    jobs = [(a, x.foe, x.mine, foes[g // 2 % len(foes)], decks, x.seed + g // 2, g % 2) for g in range(x.games) for a in x.a]
+    # match の first は先に動く席（mine は席 0）なので、1 なら mine が後攻
+    pick = (lambda g: (g, 1)) if x.second else (lambda g: (g // 2, g % 2))
+    jobs = [(a, x.foe, x.mine, foes[k % len(foes)], decks, x.seed + k, first) for k, first in map(pick, range(x.games)) for a in x.a]
     rows, keep = defaultdict(list), []
     t0 = time.time()
     with ProcessPoolExecutor(x.workers, initializer=start) as pool:
@@ -136,7 +139,10 @@ def main():
                 keep.append((obs, np.where(seats == winner, 1, -1)))
     for spec, r in rows.items():
         w = [k[2] for k in r]
-        print(f"{x.mine} {spec}: {sum(w)}/{len(w)} = {np.mean(w):.0%}  先攻 {np.mean([k[2] for k in r if k[1] == 0]):.0%} 後攻 {np.mean([k[2] for k in r if k[1] == 1]):.0%}")
+        print(f"{x.mine} {spec}: {sum(w)}/{len(w)} = {np.mean(w):.0%}  " + " ".join(
+            f"{t} {np.mean(q):.0%}" for i, t in enumerate(("先攻", "後攻")) if (q := [k[2] for k in r if k[1] == i])))
+        if len(rows) > 1:
+            print("   局ごと:", "".join("o" if v else "." for v in w))
         lost = defaultdict(int)
         for foe, _, won in r:
             lost[foe] += not won
