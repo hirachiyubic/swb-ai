@@ -216,6 +216,7 @@ public static class Decks
         "nightmare" => NightmareMulligan,
         "nightmare11" => Nightmare11Mulligan,
         "royal-snow" => RoyalSnowMulligan,
+        "royal" => null, // 専用の表はまだない。コスト3以下を残す
         "royal-enhance" => RoyalEnhanceMulligan,
         "nightmare11-mid" => Nightmare11MidMulligan,
         "nightmare11-revive" => NightmareMulligan, // 核になる札が第10弾の40枚と同じなので、相手クラス別の表もそのまま使う

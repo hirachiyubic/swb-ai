@@ -76,6 +76,9 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     private const float PassMargin = 0.02f;
     /// <summary>PP を4以上余らせるときの幅。8PP 残して5コストの札を出さずに終えた対局があり、選び直すたびに差が 0.02 をまたいでいた。</summary>
     private const float BigPassMargin = 0.06f;
+    /// <summary>PP を6以上余らせるときの幅。相手の体力が残り1の場面で10PP 残して終えた対局では、評価の差が 0.47 もあった（手札0枚を低く見すぎる）。</summary>
+    private const float HugePassMargin = 0.5f;
+    private static float MarginFor(int pp) => pp >= 6 ? HugePassMargin : pp >= 4 ? BigPassMargin : PassMargin;
     // 直前の自分の手と、その後の局面の予測（Forecast で実際と比べて記録する）
     private (string Turn, string Move, string Expected)? _forecast;
     public IReadOnlyList<int>? PlannedChoices { get; private set; }
@@ -199,7 +202,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
                 _hopeless = end <= Hopeless;
                 // 札を出してもほぼ同じ評価なら、PP を余らせて終えずに出す（評価の誤差で何も出さないターンができるのを防ぐ）
                 var play = acts.Where(x => x.Desc.GetProperty("type").GetString() is "play" or "play_special" && q.ContainsKey(x.Action)).MaxBy(x => q[x.Action]);
-                if (!_hopeless && play is not null && q[play.Action] >= end - ((state.YourSeat == 0 ? state.Battle.First : state.Battle.Second).Pp >= 4 ? BigPassMargin : PassMargin))
+                if (!_hopeless && play is not null && q[play.Action] >= end - MarginFor((state.YourSeat == 0 ? state.Battle.First : state.Battle.Second).Pp))
                 {
                     _log($"  PP を残して終える手（{end:F3}）とほぼ同じ評価なので、札を出します（{q[play.Action]:F3}）");
                     chosen = play;
