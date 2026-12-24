@@ -41,6 +41,35 @@ public class ArenaTests
         Assert.Equal(4, v.Opp.HandCount);
     }
 
+    /// <summary>3回攻撃のベルテゾールが1回攻撃したあと、残り2回をエンジンに渡す。渡さずに勝ちを逃した対局があった。</summary>
+    [Fact]
+    public void MultiAttackFollowerKeepsRemainingAttacks()
+    {
+        var s = State("arena_state_main.json");
+        var unit = s.Battle.Second.Board[0];
+        s.LegalActions.Clear();
+        unit.AttacksThisTurn = 1;
+        System.Text.Json.Nodes.JsonNode Unit() => LiveSpecBuilder.BuildNode(s, Cards)["me"]!["board"]![0]!;
+        Assert.True((bool)Unit()["attacked"]!);
+        unit.Card.CardId = 10924120;
+        Assert.False((bool)Unit()["attacked"]!);
+        Assert.Equal(2, (int)Unit()["attacks_remaining"]!);
+        unit.AttacksThisTurn = 3;
+        Assert.True((bool)Unit()["attacked"]!);
+    }
+
+    /// <summary>このターンのアクトだけをエンジンに渡す（前のターンのものと相手のものは数えない）。</summary>
+    [Fact]
+    public void AmuletsActivatedThisTurnComeFromHistory()
+    {
+        var s = State("arena_state_main.json");
+        int turn = s.Battle.Second.TurnCount;
+        ActionHistoryEntry Act(int seat, int t) => new() { Seat = seat, PlayerTurnCount = t, ActionType = "move", MoveKind = "Act", Card = new CardRef { CardId = 90001210 } };
+        s.ActionHistory = [Act(1, turn - 1), Act(0, turn), Act(1, turn)];
+        var me = LiveSpecBuilder.BuildNode(s, Cards)["me"]!;
+        Assert.Equal(new[] { 90001210 }, me["amulets_activated_this_turn"]!.AsArray().Select(x => (int)x!));
+    }
+
     [Fact]
     public void CandidatesSkipExtraPpAndRuleBotFindsLethal()
     {

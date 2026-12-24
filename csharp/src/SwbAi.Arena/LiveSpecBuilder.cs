@@ -119,7 +119,8 @@ public static class LiveSpecBuilder
         }
 
         AddFusions(d, fused, handIds, isMe ? p.Hand : null, p.TurnCount);
-        d["board"] = Board(p, cards);
+        d["board"] = Board(p, cards, GrantedAttackers(s.ActionHistory, seat), GabrielCounts(s.ActionHistory, seat, cards),
+            isMe ? [.. s.LegalActions.Where(a => a.MoveKind is "Attack" or "AttackLeader").Select(a => a.Index ?? -1)] : []);
         if (o.Crests) AddCrests(d, p);
 
         // プレイ履歴: actionHistory があればプレイ順とターン、なければ publicSpent（順不同）
@@ -127,6 +128,7 @@ public static class LiveSpecBuilder
         bool superEvolvedNow = false;
         int evolvedMatch = 0;
         var attackers = new JsonArray();
+        var activated = new JsonArray(); // このターンにアクトした札。「ノー・ライフの問答」などが見る
         if (s.ActionHistory is { } hist)
         {
             foreach (var e in hist.Where(e => e.Seat == seat && e.ActionType == "move"))
@@ -137,6 +139,7 @@ public static class LiveSpecBuilder
                 if (e.MoveKind is "Evolve" or "SuperEvolve") evolvedMatch++;
                 if (e.MoveKind == "SuperEvolve" && now) superEvolvedNow = true;
                 if (e.MoveKind is "Attack" or "AttackLeader" && now && e.Card is { } a) attackers.Add(a.CardId);
+                if (e.MoveKind == "Act" && now && e.Card is { } act) activated.Add(act.CardId);
             }
         }
         else
@@ -146,6 +149,7 @@ public static class LiveSpecBuilder
         if (superEvolvedNow) d["super_evolved_this_turn"] = true;
         if (evolvedMatch > 0) d["followers_evolved_this_match"] = evolvedMatch;
         if (attackers.Count > 0) d["attackers_this_turn"] = attackers;
+        if (activated.Count > 0) d["amulets_activated_this_turn"] = activated;
         d["played"] = Ids(played.Select(x => x.Card));
 
         // 場に出たフォロワー（プレイで出したものだけ分かる）
@@ -288,11 +292,58 @@ public static class LiveSpecBuilder
 
     private static int DestroyedAtTurnStart(PlayerState p) => p.DestroyedCountAtTurnStart;
 
-    private static JsonArray Board(PlayerState p, CardDb cards)
+    /// <summary>霜天の迅雷・アルベール。9コストのエンハンスで出すと「攻撃時、相手の場全体にダメージ」を持つ。</summary>
+    private const int Albert = 11124110;
+
+    /// <summary>
+    /// 出した順のアルベールが、攻撃時の全体ダメージを持つか（エンハンスで出したか）。state の場には印が出ないので履歴から決める。
+    /// </summary>
+    private static List<bool> GrantedAttackers(List<ActionHistoryEntry>? history, int seat) =>
+        (history ?? []).Where(e => e.Seat == seat && e.Card?.CardId == Albert && e.MoveKind is ("Play" or "PlayEnhanced"))
+            .Select(e => e.MoveKind == "PlayEnhanced").ToList();
+
+    /// <summary>慈憐の祝福・ガブリエル。場にある間、ほかのフォロワーを出した1〜3枚目で、突進、守護とバリア、+3/+3 を順に付ける。</summary>
+    private const int Gabriel = 11104120;
+
+    /// <summary>出した順のガブリエルが、これまでに何枚目まで数えたか（3 で終わり）。state には出ないので履歴から数える。</summary>
+    private static List<int> GabrielCounts(List<ActionHistoryEntry>? history, int seat, CardDb cards)
+    {
+        var counts = new List<int>();
+        foreach (var e in history ?? [])
+        {
+            if (e.Seat != seat || e.MoveKind is not ("Play" or "PlayEnhanced") || e.Card is not { } c) continue;
+            if (cards.Get(c.CardId) is not { Type: CardType.Follower }) continue;
+            for (int i = 0; i < counts.Count; i++) counts[i] = Math.Min(3, counts[i] + 1);
+            if (c.CardId == Gabriel) counts.Add(0);
+        }
+        return counts;
+    }
+
+    /// <summary>1ターンに2回以上攻撃できる札と、その回数（swb_bundle.json の attacks_per_turn）。</summary>
+    private static readonly Dictionary<int, int> MultiAttack = new()
+    {
+        [10411110] = 2, [10614110] = 2, [10123110] = 2, [10114120] = 2, [10154120] = 3, [10924120] = 3, [11061120] = 2,
+    };
+
+    /// <summary>
+    /// このターンにあと何回攻撃できるか。一度攻撃しただけで「攻撃済み」と渡すと、ベルテゾール（3回攻撃）の残りの攻撃が
+    /// エンジンから見えなくなり、倒し切れる場面でターンを終えてしまう。札の効果で回数が増えた分は、AiRENA が攻撃の手を出しているかで見る。
+    /// </summary>
+    private static int AttacksLeft(BoardCard b, int index, HashSet<int> canAttack)
+    {
+        int limit = b.AbilitiesLost ? 1 : MultiAttack.GetValueOrDefault(b.Card.CardId, 1);
+        return Math.Max(limit - b.AttacksThisTurn, canAttack.Contains(index) ? 1 : 0);
+    }
+
+    private static JsonArray Board(PlayerState p, CardDb cards, List<bool> albertPlays, List<int> gabrielCounts, HashSet<int> canAttack)
     {
         var board = new JsonArray();
-        foreach (var b in p.Board)
+        // 場に残っているのは新しく出したものからと見て、後ろから対応させる
+        int alberts = p.Board.Count(b => b.Card.CardId == Albert), albert = 0;
+        int gabriels = p.Board.Count(b => b.Card.CardId == Gabriel), gabriel = 0;
+        for (int i = 0; i < p.Board.Count; i++)
         {
+            var b = p.Board[i];
             if (b.Type == "amulet")
             {
                 var a = new JsonObject { ["kind"] = "amulet", ["card"] = b.Card.CardId, ["activated"] = b.ActedThisTurn };
@@ -313,6 +364,7 @@ public static class LiveSpecBuilder
                 if (now && !was) kw.Add(name);
                 if (!now && was) removed.Add(name);
             }
+            int left = AttacksLeft(b, i, canAttack);
             var u = new JsonObject
             {
                 ["kind"] = "unit",
@@ -321,7 +373,7 @@ public static class LiveSpecBuilder
                 ["hp"] = Math.Max(1, b.MaxDefense - b.Damage),
                 ["max_hp"] = Math.Max(1, b.MaxDefense),
                 ["summoned_this_turn"] = b.PlayedThisTurn,
-                ["attacked"] = b.AttacksThisTurn > 0,
+                ["attacked"] = left <= 0,
                 ["evolved"] = b.IsEvolved || b.IsSuperEvolved,
                 ["super_evolved"] = b.IsSuperEvolved,
                 ["kw"] = kw,
@@ -329,7 +381,19 @@ public static class LiveSpecBuilder
                 ["barrier"] = (b.Keywords & 32) != 0 ? 1 : 0,
                 ["ambush"] = (b.Keywords & 512) != 0,
             };
+            if (b.AttacksThisTurn > 0 && left > 0) u["attacks_remaining"] = left;
             if (b.CantAttack || (b.Keywords & 8192) != 0) u["attack_restrictions"] = new JsonArray("cannot_attack");
+            if (b.Card.CardId == Albert)
+            {
+                int play = albertPlays.Count - alberts + albert++;
+                if (play >= 0 && albertPlays[play] && !b.AbilitiesLost) u["attack_ability_granted"] = true;
+            }
+            if (b.Card.CardId == Gabriel)
+            {
+                int play = gabrielCounts.Count - gabriels + gabriel++;
+                if (play >= 0 && gabrielCounts[play] > 0 && !b.AbilitiesLost)
+                    u["listeners"] = new JsonArray(new JsonObject { ["definition_index"] = 0, ["activations"] = gabrielCounts[play] });
+            }
             if (b.AbilitiesLost) u["printed_abilities_removed"] = true;
             if (b.LastWordLost) u["last_words_removed"] = true;
             board.Add(u);

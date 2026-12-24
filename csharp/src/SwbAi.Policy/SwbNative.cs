@@ -73,6 +73,9 @@ public static partial class SwbNative
     private static partial int swb_env_step(IntPtr env, int action);
 
     [LibraryImport(Lib)]
+    private static partial IntPtr swb_env_view(IntPtr env, long viewer, ulong seed);
+
+    [LibraryImport(Lib)]
     private static partial IntPtr swb_teacher_new(int worlds, int beam, ulong seed);
 
     [LibraryImport(Lib)]
@@ -86,6 +89,9 @@ public static partial class SwbNative
 
     [LibraryImport(Lib)]
     private static partial int swb_teacher_act(IntPtr t, IntPtr env);
+
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_last_q(IntPtr t, int* actions, float* values, int cap);
 
     [LibraryImport(Lib)]
     private static unsafe partial int swb_teacher_lethal_stats(IntPtr t, ulong* outp, int n);
@@ -196,6 +202,23 @@ public static partial class SwbNative
                 if (p == IntPtr.Zero) throw new SwbNativeException(TakeError());
             }
             return (obs, ParseActions(p));
+        }
+
+        /// <summary>viewer（0 か 1）から見える情報だけの局面（LiveSpec と同じ形の JSON）。</summary>
+        public JsonElement View(int viewer)
+        {
+            IntPtr p;
+            lock (Gate)
+            {
+                p = swb_env_view(Handle, viewer, 0);
+                if (p == IntPtr.Zero) throw new SwbNativeException(TakeError());
+            }
+            try
+            {
+                using var doc = JsonDocument.Parse(Marshal.PtrToStringUTF8(p)!);
+                return doc.RootElement.Clone();
+            }
+            finally { swb_free_string(p); }
         }
 
         public void Step(int action)
@@ -327,6 +350,18 @@ public static partial class SwbNative
                 if (a < 0) throw new SwbNativeException(TakeError());
                 return a;
             }
+        }
+
+        /// <summary>直近の Act の、手ごとの平均評価値（-1〜1）。リーサル計算で決めたときは空。</summary>
+        public unsafe IReadOnlyDictionary<int, float> LastValues()
+        {
+            int* a = stackalloc int[ActionSize];
+            float* q = stackalloc float[ActionSize];
+            int n;
+            lock (Gate) n = swb_teacher_last_q(_h, a, q, ActionSize);
+            var d = new Dictionary<int, float>();
+            for (int i = 0; i < n; i++) d[a[i]] = q[i];
+            return d;
         }
 
         /// <summary>リーサル計算の記録（累計）: 計算した回数、見つかった回数、展開した手の数、合計時間・直近の時間（マイクロ秒）、時間切れの回数。</summary>

@@ -171,6 +171,96 @@ public class TeacherTests
     }
 
     [Theory]
+    [InlineData("PlayEnhanced", true)]
+    [InlineData("Play", false)]
+    public void LiveSpec_MarksAlbertPlayedWithEnhance(string moveKind, bool granted)
+    {
+        // エンハンスで出したアルベールは、state に印がなくても攻撃時の全体ダメージを持つものとして渡す
+        var s = JsonSerializer.Deserialize<GameStateResponse>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "arena_state_sim.json")), ArenaJson.Options)!;
+        var me = s.YourSeat == 0 ? s.Battle.First : s.Battle.Second;
+        me.Board = [new BoardCard { Card = new CardRef { CardId = 11124110 }, Attack = 3, MaxDefense = 5 }];
+        s.ActionHistory = [new ActionHistoryEntry { Seat = s.YourSeat, PlayerTurnCount = me.TurnCount, ActionType = "move", MoveKind = moveKind, Card = new CardRef { CardId = 11124110 } }];
+        var unit = LiveSpecBuilder.BuildNode(s, Cards)["me"]!["board"]![0]!.AsObject();
+        Assert.Equal(granted, unit.ContainsKey("attack_ability_granted"));
+    }
+
+    [Fact]
+    public void LiveSpec_CountsFollowersPlayedAfterGabriel()
+    {
+        // ガブリエルは自分のあとに出したフォロワーの枚数で効果が変わる。前のターンの分も履歴から数えて渡す（スペルと自分自身は数えない）
+        var s = JsonSerializer.Deserialize<GameStateResponse>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "arena_state_sim.json")), ArenaJson.Options)!;
+        var me = s.YourSeat == 0 ? s.Battle.First : s.Battle.Second;
+        me.Board = [new BoardCard { Card = new CardRef { CardId = 11104120 }, Attack = 3, MaxDefense = 3 }];
+        s.ActionHistory = new[] { 11122120, 11104120, 11122120, 11123310, 11122110 }.Select(id => new ActionHistoryEntry
+            { Seat = s.YourSeat, PlayerTurnCount = me.TurnCount, ActionType = "move", MoveKind = "Play", Card = new CardRef { CardId = id } }).ToList();
+        var node = LiveSpecBuilder.BuildNode(s, Cards);
+        Assert.Equal(2, (int)node["me"]!["board"]![0]!["listeners"]![0]!["activations"]!);
+        try { SwbNative.EnsureLoaded(); }
+        catch (DllNotFoundException) { return; }
+        using var env = new SwbNative.Env(node.ToJsonString());
+        var back = env.View(0).GetProperty("me").GetProperty("board")[0].GetProperty("listeners")[0];
+        Assert.Equal(2, back.GetProperty("activations").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(5, false, true)]
+    [InlineData(6, false, false)]
+    [InlineData(5, true, false)]
+    public void Teacher_GivesUpOnlyWhenBoardIsLethal(int life, bool guard, bool expected)
+    {
+        var mine = new List<Unit> { new(0, 10001110, false, 1, 1, 1, guard ? Kw.Guard : Kw.None) };
+        var view = new GameView(Phase.Main, 8, true, new Side(life, 5, 8, 0, 0, false, mine, 3, 10),
+            new Side(20, 0, 8, 0, 0, false, [new Unit(0, 10001110, false, 5, 5, 5, Kw.None)], 3, 10), []);
+        ArenaCandidate[] pool = [new(new Candidate(ActKind.Play), new LegalAction()), new(new Candidate(ActKind.EndTurn), new LegalAction())];
+        Assert.Equal(expected, ArenaTeacherBot.GivesUp(view, pool));
+        Assert.True(ArenaTeacherBot.GivesUp(view, pool, hopeless: true));
+        Assert.False(ArenaTeacherBot.GivesUp(view, pool[1..], hopeless: true));
+    }
+
+    [Fact]
+    public void Forecast_SummaryMatchesBetweenSpecAndNativeView()
+    {
+        // 同じ局面なら、AiRENA から組んだものと swb-core から読み戻したもののまとめが一致する（手を打つ前に食い違いを出さない）
+        try { SwbNative.EnsureLoaded(); }
+        catch (DllNotFoundException) { return; }
+        foreach (var fixture in new[] { "arena_state_sim.json", "arena_state_main.json" })
+        {
+            var s = JsonSerializer.Deserialize<GameStateResponse>(
+                File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", fixture)), ArenaJson.Options)!;
+            var node = LiveSpecBuilder.BuildNode(s, Cards);
+            using var env = new SwbNative.Env(node.ToJsonString());
+            Assert.Equal(Forecast.Summary(node), Forecast.Summary(env.View(0)));
+        }
+    }
+
+    [Theory]
+    [InlineData("arena_state_sim.json")]
+    [InlineData("arena_state_main.json")]
+    public void Teacher_KeepsSearchingWhenOpponentUsesUnknownCards(string fixture)
+    {
+        // 相手のカードが全部カード表にない番号（次の弾など）でも、探索で手を選ぶ
+        try { SwbNative.EnsureLoaded(); }
+        catch (DllNotFoundException) { return; }
+        var s = JsonSerializer.Deserialize<GameStateResponse>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", fixture)), ArenaJson.Options)!;
+        int me = s.YourSeat;
+        var opp = me == 0 ? s.Battle.Second : s.Battle.First;
+        static void New(CardRef c) => c.CardId = 11200000 + c.CardId % 100000;
+        foreach (var c in opp.InitialDeck.Concat(opp.DestroyedFollowers).Concat(opp.PublicSpent).Concat(opp.Board.Select(b => b.Card))) New(c);
+        foreach (var e in s.ActionHistory ?? []) if (e.Seat != me && e.Card is not null) New(e.Card);
+        Assert.All(opp.InitialDeck, c => Assert.Null(Cards.Get(c.CardId)));
+
+        using var bot = new ArenaTeacherBot(Cards, worlds: 2, beam: 4);
+        var view = ArenaAdapter.ToView(s, Cards);
+        var pool = ArenaAdapter.ToCandidates(s, view, Cards);
+        Assert.InRange(bot.ChooseArena(s, view, pool), 0, pool.Count - 1);
+        Assert.Equal(1, bot.SearchMoves);
+        Assert.Equal(0, bot.FallbackMoves);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(2)]
     [InlineData(3)]

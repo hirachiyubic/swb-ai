@@ -11,7 +11,7 @@ SV AiRENA 接続（ArenaAdapter → LiveSpecBuilder → swb_ffi → ONNX）と�
 bot の書き方は harness.py と同じ。先頭に arena: を付けた stdio Bot だけ、主フェーズとマリガンで
 AiRENA 形式（decide_arena）を受け取る。効果の対象選びは従来どおり swb-core 形式（decide）で聞く。
 
-AiRENA が返す項目のうち swb-core から作れないもの（クレスト、相手のトークン手札など）は空にしている。
+AiRENA が返す項目のうち swb-core から作れないもの（相手のトークン手札など）は空にしている。
 """
 from __future__ import annotations
 
@@ -32,6 +32,9 @@ INTRINSIC = {int(k): v for k, v in json.loads((Path(__file__).resolve().parent.p
                                               .read_text(encoding="utf-8"))["intrinsic_keyword_defs"]}
 KW_BITS = {"守护": 1, "疾驰": 2, "突进": 4, "必杀": 8, "吸血": 16, "屏障": 32, "灵气": 128, "威慑": 256, "潜行": 512}
 PLAY_KINDS = {"enhance": "PlayEnhanced", "accelerate": "PlayAsAccelerate", "crystallize": "PlayAsAmulet"}
+
+CREST_NAMES = {v["id"]: ("信仰：" if v["kind"] == "faith" else "クレスト：") + k for k, v in json.loads(
+    (Path(__file__).resolve().parent.parent / "data" / "crests.json").read_text(encoding="utf-8")).items()}
 
 HISTORY: list[dict] = []
 # 席ごとの登録デッキ（AiRENA はオープンデッキリスト制で、相手の initialDeck も返す）
@@ -60,7 +63,7 @@ def to_player(d: dict, is_me: bool, is_second: bool, turn: int, deck_list: list[
     for b in d.get("board", []):
         if b["kind"] == "amulet":
             board.append({"type": "amulet", "card": ref(b["card"]), "countdown": b.get("countdown"),
-                          "stackCount": b.get("stack", 0), "actedThisTurn": b.get("activated", False), "keywords": 0})
+                          "stackCount": b.get("clue_count") or b.get("stack") or 0, "actedThisTurn": b.get("activated", False), "keywords": 0})
             continue
         kw = 0
         for k in INTRINSIC.get(b["card"], []) + b.get("kw", []):
@@ -98,7 +101,7 @@ def to_player(d: dict, is_me: bool, is_second: bool, turn: int, deck_list: list[
         "initialDeck": [ref(c) for c in sorted(deck_list or d.get("deck_list", []))],
         "destroyedFollowers": [ref(x["card"]) for x in destroyed],
         "publicSpent": [ref(c) for c in sorted(d.get("played", []))],
-        "board": board, "crests": [],
+        "board": board, "crests": crests(d),
     }
     if is_me:
         hand = []
@@ -113,6 +116,14 @@ def to_player(d: dict, is_me: bool, is_second: bool, turn: int, deck_list: list[
         p["hand"] = hand
         p["deck"] = [{"card": ref(c)} for c in sorted(d.get("deck", []))]
     return p
+
+
+def crests(d: dict) -> list[dict]:
+    """クレストと信仰。表にない名前のものは落とす。"""
+    out = [{"definition": CREST_NAMES[e["id"]], "countdown": e.get("countdown"), "stage": 0, "faith": 0,
+            "usedThisTurn": bool(e.get("once_per_turn_used"))} for e in d.get("emblems") or [] if e["id"] in CREST_NAMES]
+    return out + [{"definition": CREST_NAMES[f["id"]], "stage": 0, "faith": f.get("value", 0), "usedThisTurn": False}
+                  for f in d.get("faiths") or [] if f["id"] in CREST_NAMES]
 
 
 def is_control(d: dict) -> bool:

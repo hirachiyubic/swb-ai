@@ -223,6 +223,12 @@ public sealed class CreateAgentRequest
     public string? SavedDeckId { get; set; }
 }
 
+public sealed class UpdateAgentRequest
+{
+    public string Name { get; set; } = "";
+    public string? SavedDeckId { get; set; }
+}
+
 public sealed class AgentSummary
 {
     public string Id { get; set; } = "";

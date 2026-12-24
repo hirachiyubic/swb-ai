@@ -16,6 +16,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     private readonly SwbNative.Teacher _teacher;
     private readonly RuleBot _fallback;
     private readonly IReadOnlyDictionary<int, int>? _mulliganKeep;
+    private readonly int _secondPlan;
     private PolicyModel? _oppValueModel;
     private int? _oppValueClass;
     private bool _oppValueOn;
@@ -49,6 +50,8 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         // 上位の手をまねた方策の対数確率を、探索の評価値に足す
         if (priorModel is not null) _teacher.SetPriorModel(priorModel, priorWeight);
         _mulliganKeep = mulliganKeep;
+        // 後攻の方針（エクストラPPは探索側、マリガンはこちら）
+        _secondPlan = (int)(search?.GetValueOrDefault("second_plan") ?? 0f);
         _fallback = new RuleBot(cards) { MulliganKeep = mulliganKeep };
         _log = log ?? (_ => { });
         Name = $"teacher:{worlds}:{beam}" + (valueModel is null ? "" : $":value{valueAlpha}") + (priorModel is null ? "" : $":prior{priorWeight}");
@@ -65,6 +68,19 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     public double LethalMaxSeconds { get; private set; }
     private string _lastLethalTurn = "";
     private ulong _lethalFound;
+    private string _unknownGame = "";
+    // 直前の探索で、手番を終える手の評価が負け確定に近かったか
+    private bool _hopeless;
+    private const float Hopeless = -0.95f;
+    /// <summary>札を出す手が、何も出さずに終える手よりこれだけ低くても出す。実戦で見つかった無駄なパスの差は 0.005 と 0 だった。</summary>
+    private const float PassMargin = 0.02f;
+    /// <summary>PP を4以上余らせるときの幅。8PP 残して5コストの札を出さずに終えた対局があり、選び直すたびに差が 0.02 をまたいでいた。</summary>
+    private const float BigPassMargin = 0.06f;
+    /// <summary>PP を6以上余らせるときの幅。相手の体力が残り1の場面で10PP 残して終えた対局では、評価の差が 0.47 もあった（手札0枚を低く見すぎる）。</summary>
+    private const float HugePassMargin = 0.5f;
+    private static float MarginFor(int pp) => pp >= 6 ? HugePassMargin : pp >= 4 ? BigPassMargin : PassMargin;
+    // 直前の自分の手と、その後の局面の予測（Forecast で実際と比べて記録する）
+    private (string Turn, string Move, string Expected)? _forecast;
     public IReadOnlyList<int>? PlannedChoices { get; private set; }
 
     public int Choose(GameView view, IReadOnlyList<Candidate> candidates) => _fallback.Choose(view, candidates);
@@ -72,6 +88,12 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     public int ChooseArena(GameStateResponse state, GameView view, IReadOnlyList<ArenaCandidate> pool)
     {
         PlannedChoices = null;
+        var unknown = UnknownCards.Replace(state, _cards);
+        if (unknown.Count > 0 && _unknownGame != state.GameId)
+        {
+            _unknownGame = state.GameId;
+            _log($"  知らないカード {unknown.Count} 種を代わりのカードで読みます: {string.Join(",", unknown)}");
+        }
         if (view.Phase == Phase.Main && pool.All(c => c.Candidate.Kind != ActKind.Mulligan))
         {
             foreach (var opt in new[] { new LiveSpecBuilder.Options(), new LiveSpecBuilder.Options(PublicHand: false), new LiveSpecBuilder.Options(Crests: false, PublicHand: false), new LiveSpecBuilder.Options(false, false, false, false, false) })
@@ -84,6 +106,18 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
                     if (i >= 0)
                     {
                         SearchMoves++;
+                        if (pool[i].Candidate.Kind == ActKind.EndTurn && GivesUp(view, pool, _hopeless))
+                        {
+                            // どの手順でも次に負けると読むと、探索はどれも同じ点と見て何も出さずに終える。相手が見落とすかもしれないので、出せる札は出す
+                            int k = _fallback.Choose(view, pool.Select(p => p.Candidate).ToList());
+                            if (pool[k].Candidate.Kind != ActKind.EndTurn)
+                            {
+                                _log("  次の相手の攻撃で倒される場面。札を残したまま終えず、出せるだけ出します");
+                                _forecast = null;
+                                PlannedChoices = null;
+                                return k;
+                            }
+                        }
                         return i;
                     }
                     _log("  探索の手が AiRENA の合法手と対応しませんでした。RuleBot で選びます");
@@ -101,12 +135,22 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             var opp = state.YourSeat == 0 ? state.Battle.Second : state.Battle.First;
             int cls = Decks.ClassOf(opp.InitialDeck.Select(c => c.CardId));
             _fallback.MulliganKeep = ReferenceEquals(_mulliganKeep, Decks.NightmareMulligan) && Decks.NightmareMulliganByClass.TryGetValue(cls, out var t) ? t : _mulliganKeep;
-            if (pool.Any(c => c.Candidate.Kind == ActKind.Mulligan)) _log($"  マリガン: 相手クラス {cls}");
+            bool second = _secondPlan > 0 && !view.IsFirst && ReferenceEquals(_mulliganKeep, Decks.NightmareMulligan);
+            if (second) _fallback.MulliganKeep = Decks.NightmareSecondMulligan(_secondPlan, cls, view.Hand.Select(h => h.CardId));
+            if (pool.Any(c => c.Candidate.Kind == ActKind.Mulligan)) _log($"  マリガン: 相手クラス {cls}" + (second ? $"（後攻の方針 {_secondPlan}）" : ""));
         }
         FallbackMoves++;
         PlannedChoices = null;
         return _fallback.Choose(view, pool.Select(p => p.Candidate).ToList());
     }
+
+    /// <summary>
+    /// 負けが見えているのに、出せる札を残して手番を終えようとしているか。負けと見るのは、探索がどの手順でも負けと読んだとき（hopeless）か、
+    /// 守護がなく相手の場の攻撃力だけで倒されるとき。
+    /// </summary>
+    public static bool GivesUp(GameView view, IReadOnlyList<ArenaCandidate> pool, bool hopeless = false) =>
+        (hopeless || (!view.Me.HasGuard && view.Opp.Board.Where(u => !u.IsAmulet).Sum(u => u.Attack) >= view.Me.Life))
+        && pool.Any(p => p.Candidate.Kind is ActKind.Play or ActKind.PlayEnhanced or ActKind.PlayAccelerate or ActKind.PlayCrystallize);
 
     private int Search(GameStateResponse state, IReadOnlyList<ArenaCandidate> pool, LiveSpecBuilder.Options opt)
     {
@@ -138,8 +182,34 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             string turn = $"{state.GameId}:{state.Battle.TotalTurns}";
             if (turn != _lastLethalTurn) { LethalTurns++; _lastLethalTurn = turn; _log($"  リーサル計算: このターンで倒し切る手順あり（{ls[4] / 1000.0:F0}ms）"); }
         }
+        if (_forecast is { } f)
+        {
+            _forecast = null;
+            if (f.Turn == $"{state.GameId}:{state.Battle.TotalTurns}" && opt == new LiveSpecBuilder.Options())
+            {
+                string actual = Forecast.Summary(node);
+                if (actual != f.Expected) _log($"  予測と違う: {f.Move}\n    予測 {f.Expected}\n    実際 {actual}");
+            }
+        }
         var acts = env.Actions();
         var chosen = acts.FirstOrDefault(x => x.Action == a) ?? throw new SwbNativeException($"探索の手 {a} が合法手にありません");
+        _hopeless = false;
+        if (chosen.Desc.GetProperty("type").GetString() == "end_turn")
+        {
+            var q = _teacher.LastValues();
+            if (q.TryGetValue(a, out float end))
+            {
+                _hopeless = end <= Hopeless;
+                // 札を出してもほぼ同じ評価なら、PP を余らせて終えずに出す（評価の誤差で何も出さないターンができるのを防ぐ）
+                var play = acts.Where(x => x.Desc.GetProperty("type").GetString() is "play" or "play_special" && q.ContainsKey(x.Action)).MaxBy(x => q[x.Action]);
+                if (!_hopeless && play is not null && q[play.Action] >= end - MarginFor((state.YourSeat == 0 ? state.Battle.First : state.Battle.Second).Pp))
+                {
+                    _log($"  PP を残して終える手（{end:F3}）とほぼ同じ評価なので、札を出します（{q[play.Action]:F3}）");
+                    chosen = play;
+                    a = play.Action;
+                }
+            }
+        }
         // エクストラPP は AiRENA では自動で使われるので送らない。swb-core 側で使ってから次の手を選び直す
         for (int k = 0; k < 2 && chosen.Desc.GetProperty("type").GetString() == "use_extra_pp"; k++)
         {
@@ -171,6 +241,12 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             env.Step(c);
         }
         PlannedChoices = choices.Count > 0 ? choices : null;
+        _forecast = null;
+        if (chosen.Desc.GetProperty("type").GetString() != "end_turn")
+        {
+            try { _forecast = ($"{state.GameId}:{state.Battle.TotalTurns}", cand.ToString(), Forecast.Summary(env.View(0))); }
+            catch (SwbNativeException) { } // 記録用なので、作れなければ比べない
+        }
         return index;
     }
 
