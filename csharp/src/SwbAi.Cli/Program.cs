@@ -219,7 +219,7 @@ try
                          [--worlds 2 --beam 8 --weights hand_power=0.15,...]   teacher の強さと評価の重み
                          [--value-model ppo_policy.onnx --value-alpha 1]       teacher の盤面評価をモデルの勝ち負け予測に
                          [--opp-value-model allclass.onnx]                     相手視点の局面だけ別のモデルで採点
-                         [--mulligan nightmare|nightmare11|royal-snow|royal-enhance|nightmare11-mid|nightmare11-revive]                            デッキ専用のマリガン（省略でコスト3以下を残す）
+                         [--mulligan nightmare|nightmare11|royal-snow|royal-enhance|nightmare11-mid|nightmare11-revive|nightmare11-seat]                            デッキ専用のマリガン（省略でコスト3以下を残す）
                          [--prior-model arena_bc.onnx --prior-weight 0.03]     上位の手をまねた方策を探索の評価に足す
                          [--opp-value-class 6]                                 相手がそのクラス番号のときだけ（6 はビショップ）
                          [--search compact=0,node_cap=40000]                    teacher の探索の作り（compact=0 で局面を丸ごと持つ元の探索）

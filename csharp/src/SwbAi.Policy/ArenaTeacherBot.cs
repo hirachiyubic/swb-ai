@@ -134,10 +134,10 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             // 相手のデッキは対局の初めから公開されているので、相手クラス別の表があればそちらを使う
             var opp = state.YourSeat == 0 ? state.Battle.Second : state.Battle.First;
             int cls = Decks.ClassOf(opp.InitialDeck.Select(c => c.CardId));
-            _fallback.MulliganKeep = ReferenceEquals(_mulliganKeep, Decks.NightmareMulligan) && Decks.NightmareMulliganByClass.TryGetValue(cls, out var t) ? t : _mulliganKeep;
+            _fallback.MulliganKeep = Decks.ResolveMulligan(_mulliganKeep, cls, view.IsFirst);
             bool second = _secondPlan > 0 && !view.IsFirst && ReferenceEquals(_mulliganKeep, Decks.NightmareMulligan);
             if (second) _fallback.MulliganKeep = Decks.NightmareSecondMulligan(_secondPlan, cls, view.Hand.Select(h => h.CardId));
-            if (pool.Any(c => c.Candidate.Kind == ActKind.Mulligan)) _log($"  マリガン: 相手クラス {cls}" + (second ? $"（後攻の方針 {_secondPlan}）" : ""));
+            if (pool.Any(c => c.Candidate.Kind == ActKind.Mulligan)) _log($"  マリガン: 相手クラス {cls}・{(view.IsFirst ? "先攻" : "後攻")}" + (second ? $"（後攻の方針 {_secondPlan}）" : ""));
         }
         FallbackMoves++;
         PlannedChoices = null;

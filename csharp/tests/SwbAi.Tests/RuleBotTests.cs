@@ -148,6 +148,25 @@ public class DeckTests
         Assert.Equal([0], new RuleBot(CardDb.LoadDefault()).MulliganReturns(hand).Order());
     }
 
+    [Fact]
+    public void ResolveMulligan_UsesFirstSeatTableOnlyWhenFirst()
+    {
+        const int Bishop = 6, Nemesis = 7, Colonel = 10952110;
+        var seat = Decks.MulliganByName("nightmare11-seat")!;
+        var first = Decks.ResolveMulligan(seat, Bishop, isFirst: true);
+        Assert.Same(Decks.Nightmare11FirstMulliganByClass[Bishop], first);
+        Assert.DoesNotContain(Colonel, first.Keys); // 先攻のビショップ相手では大佐を戻す
+        // 後攻と、ほかのクラスと、これまでの表は変わらない
+        Assert.Same(Decks.NightmareMulliganByClass[Bishop], Decks.ResolveMulligan(seat, Bishop, isFirst: false));
+        Assert.Same(Decks.NightmareMulliganByClass[Nemesis], Decks.ResolveMulligan(seat, Nemesis, isFirst: true));
+        Assert.Same(Decks.NightmareMulliganByClass[Bishop], Decks.ResolveMulligan(Decks.NightmareMulligan, Bishop, isFirst: true));
+        // クラスが分からないときと、別のデッキの表はそのまま
+        Assert.Same(seat, Decks.ResolveMulligan(seat, 0, isFirst: true));
+        Assert.Same(Decks.RoyalSnowMulligan, Decks.ResolveMulligan(Decks.RoyalSnowMulligan, Nemesis, isFirst: true));
+        // 表の札はすべて、使うデッキに入っている
+        Assert.All(Decks.Nightmare11FirstMulliganByClass.Values.SelectMany(t => t.Keys), id => Assert.Contains(id, Decks.Nightmare11Revive.Keys));
+    }
+
     [Theory]
     // グレモリー2枚・キャット・徒姫：前のめりは2コストを2枚とも、ためは1枚だけ残す
     [InlineData(1, 1, new[] { 11054120, 11054120, 10752110, 10754110 }, new[] { 3 })]

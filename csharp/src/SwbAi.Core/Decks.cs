@@ -167,6 +167,29 @@ public static class Decks
         [7] = new Dictionary<int, int> { [10052110] = 1, [10651120] = 1, [10752110] = 1, [10753310] = 1, [10754110] = 1, [10951120] = 1, [10952110] = 1, [10954110] = 1, [11002110] = 1, [11054120] = 2 }, // ネメシス
     };
 
+    /// <summary>
+    /// 復活寄りの第11弾ナイトメアが先攻のときの、相手クラス別のマリガン。レート1640以上のほぼ同じ40枚11体の公開対局と、
+    /// 残し方だけを変えた手元の対局の両方から選んだ（2026-12-25、selfplay/topgap/README.md）。別の手札で勝率が上がったロイヤルとビショップだけを載せ、
+    /// ほかのクラスと後攻は NightmareMulliganByClass を使う。
+    /// </summary>
+    public static readonly IReadOnlyDictionary<int, IReadOnlyDictionary<int, int>> Nightmare11FirstMulliganByClass = new Dictionary<int, IReadOnlyDictionary<int, int>>
+    {
+        [2] = new Dictionary<int, int> { [10052110] = 1, [10751120] = 1, [10752110] = 1, [10753310] = 1, [10951120] = 2, [10952110] = 1, [11002110] = 1, [11054120] = 2 }, // ロイヤル
+        [6] = new Dictionary<int, int> { [10052110] = 2, [10751120] = 1, [10752110] = 1, [10753310] = 2, [10951120] = 2, [11002110] = 1, [11054120] = 2 }, // ビショップ
+    };
+
+    /// <summary>先攻だけ Nightmare11FirstMulliganByClass を使う印。中身は NightmareMulligan と同じで、相手クラスが分からないときに使う。</summary>
+    public static readonly IReadOnlyDictionary<int, int> Nightmare11SeatMulligan = new Dictionary<int, int>(NightmareMulligan);
+
+    /// <summary>相手クラスと先攻後攻から、実際に使うナイトメアの表を選ぶ。クラス別の表がない基本の表なら、そのまま返す。</summary>
+    public static IReadOnlyDictionary<int, int> ResolveMulligan(IReadOnlyDictionary<int, int> table, int oppClass, bool isFirst)
+    {
+        bool seat = ReferenceEquals(table, Nightmare11SeatMulligan);
+        if (!seat && !ReferenceEquals(table, NightmareMulligan)) return table;
+        if (seat && isFirst && Nightmare11FirstMulliganByClass.TryGetValue(oppClass, out var first)) return first;
+        return NightmareMulliganByClass.TryGetValue(oppClass, out var t) ? t : table;
+    }
+
     /// <summary>デッキの札から、クラス番号（カード番号の4桁目。0 はニュートラル）を決める。分からなければ 0。</summary>
     public static int ClassOf(IEnumerable<int> cardIds) =>
         cardIds.Select(id => id / 10000 % 10).Where(c => c != 0).GroupBy(c => c).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
@@ -230,8 +253,9 @@ public static class Decks
         "royal-enhance" => RoyalEnhanceMulligan,
         "nightmare11-mid" => Nightmare11MidMulligan,
         "nightmare11-revive" => NightmareMulligan, // 核になる札が第10弾の40枚と同じなので、相手クラス別の表もそのまま使う
+        "nightmare11-seat" => Nightmare11SeatMulligan, // 上に加えて、先攻のロイヤル・ビショップ相手だけ第11弾の上位に合わせた表を使う
         "cost" => null,
-        _ => throw new ArgumentException($"--mulligan は nightmare / nightmare11 / royal-snow / royal-enhance / nightmare11-mid / nightmare11-revive / cost のどれかです（{name}）"),
+        _ => throw new ArgumentException($"--mulligan は nightmare / nightmare11 / royal-snow / royal-enhance / nightmare11-mid / nightmare11-revive / nightmare11-seat / cost のどれかです（{name}）"),
     };
 
     public static List<int> Expand(IReadOnlyDictionary<int, int> deck) =>
