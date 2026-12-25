@@ -89,6 +89,16 @@ public static class Decks
         [10954110] = 3, [10954120] = 3, [11002110] = 3, [11054110] = 2, [11054120] = 3,
     };
 
+    /// <summary>第11弾の兎ビショップ。ランキングの swb-BIS-s11 と同じ40枚（2026-12-24 時点）。
+    /// run50 のモデル同士（探索なし、各1,290局）では、ビショップの中で勝率が一番高かった（63%）。</summary>
+    public static readonly IReadOnlyDictionary<int, int> BishopRabbit11 = new Dictionary<int, int>
+    {
+        [10061210] = 2, [10062210] = 3, [10861110] = 3, [10861120] = 2, [10862310] = 1,
+        [10863110] = 2, [10864120] = 3, [10962120] = 3, [11001110] = 2, [11002110] = 3,
+        [11061110] = 1, [11062110] = 3, [11062310] = 3, [11063110] = 3, [11063310] = 3,
+        [11064110] = 3,
+    };
+
     public const int NemesisClassId = 7;
 
     /// <summary>名前（nemesis / nightmare / royal / bishop / nightmare11 / royal-snow）からデッキを引く。</summary>
@@ -99,12 +109,13 @@ public static class Decks
         "royal" => Royal,
         "royal-tina" => RoyalTina,
         "bishop" => Bishop,
+        "bishop-rabbit11" => BishopRabbit11,
         "nightmare11" => Nightmare11,
         "royal-snow" => RoyalSnow,
         "royal-enhance" => RoyalEnhance,
         "nightmare11-mid" => Nightmare11Mid,
         "nightmare11-revive" => Nightmare11Revive,
-        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop / nightmare11 / royal-snow / royal-enhance / nightmare11-mid / nightmare11-revive のどれかです（{name}）"),
+        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop / bishop-rabbit11 / nightmare11 / royal-snow / royal-enhance / nightmare11-mid / nightmare11-revive のどれかです（{name}）"),
     };
 
     /// <summary>
@@ -226,7 +237,7 @@ public static class Decks
         "nightmare" => NightmareMulligan,
         "nightmare11" => Nightmare11Mulligan,
         "royal-snow" => RoyalSnowMulligan,
-        "royal" or "royal-tina" => null, // 専用の表はまだない。コスト3以下を残す
+        "royal" or "royal-tina" or "bishop-rabbit11" => null, // 専用の表はまだない。コスト3以下を残す
         "royal-enhance" => RoyalEnhanceMulligan,
         "nightmare11-mid" => Nightmare11MidMulligan,
         "nightmare11-revive" => NightmareMulligan, // 核になる札が第10弾の40枚と同じなので、相手クラス別の表もそのまま使う
