@@ -99,6 +99,23 @@ public static class Decks
         [11064110] = 3,
     };
 
+    /// <summary>第11弾のアイテール入り兎ビショップ。sanbo-Rabbit-Bishop-2 と同じ40枚（2026-12-26）。1億局モデルで、ランキングのデッキ相手に 58.9%（6,388局）とビショップの中で一番勝った。</summary>
+    public static readonly IReadOnlyDictionary<int, int> BishopAether11 = new Dictionary<int, int>
+    {
+        [10061210] = 2, [10062210] = 3, [10861110] = 3, [10861120] = 1, [10863110] = 3,
+        [10864120] = 3, [10962120] = 3, [11001110] = 3, [11002110] = 3, [11061110] = 1,
+        [11062110] = 1, [11062310] = 3, [11063110] = 3, [11063310] = 3, [11064110] = 3,
+        [11164120] = 2,
+    };
+
+    /// <summary>第11弾の天剣＆ギルダリア入りロイヤル。レート1870の TurnPlanner-Royal と同じ40枚（2026-12-26）。1億局モデルで、ランキングのデッキ相手に 58.0%（6,389局）とロイヤルの中で一番勝った。</summary>
+    public static readonly IReadOnlyDictionary<int, int> RoyalTurn11 = new Dictionary<int, int>
+    {
+        [10021110] = 1, [10622310] = 3, [10624110] = 3, [10624120] = 3, [10724110] = 3,
+        [10724120] = 3, [10824110] = 3, [11121310] = 3, [11122110] = 3, [11122120] = 3,
+        [11123110] = 3, [11123310] = 3, [11124110] = 3, [11124120] = 3,
+    };
+
     public const int NemesisClassId = 7;
 
     /// <summary>名前（nemesis / nightmare / royal / bishop / nightmare11 / royal-snow）からデッキを引く。</summary>
@@ -110,12 +127,14 @@ public static class Decks
         "royal-tina" => RoyalTina,
         "bishop" => Bishop,
         "bishop-rabbit11" => BishopRabbit11,
+        "bishop-aether11" => BishopAether11,
+        "royal-turn11" => RoyalTurn11,
         "nightmare11" => Nightmare11,
         "royal-snow" => RoyalSnow,
         "royal-enhance" => RoyalEnhance,
         "nightmare11-mid" => Nightmare11Mid,
         "nightmare11-revive" => Nightmare11Revive,
-        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop / bishop-rabbit11 / nightmare11 / royal-snow / royal-enhance / nightmare11-mid / nightmare11-revive のどれかです（{name}）"),
+        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop / bishop-rabbit11 / bishop-aether11 / royal-turn11 / nightmare11 / royal-snow / royal-enhance / nightmare11-mid / nightmare11-revive のどれかです（{name}）"),
     };
 
     /// <summary>
