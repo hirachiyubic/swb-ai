@@ -8,13 +8,14 @@
 //!   （評価待ちは `LEAF_BATCH` 個まで）。相手の応手を読む葉だけ、手順をたどって局面を作り直す。
 //! - ビームの各段でも、子の局面は親 1 つぶんを採点したら捨て、残すと決まった子だけ作り直す。
 //!   同時に持つ複製は 1 世界あたりビーム幅の 2 倍ほどで済む。
-//! - 世界は 1 つずつ探索する。メモリのピークは世界数に比例しない。
+//! - 1 つのスレッドは世界を 1 つずつ探索する。メモリのピークは世界数に比例しない（スレッド数には比例する）。
 //!
 //! 選ぶ手は元の探索と同じになるように書いてある（手書き評価では完全に一致。テストで確かめている）。
 //! `lethal_support`・`winning_paths`・`consensus_line`・ビームの選び方は swb-core
 //! （MIT、SZBAI contributors / jacklee12312）の非公開関数を写したもの。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use swb_core::env::*;
@@ -91,6 +92,21 @@ pub struct CompactStats {
     pub next_lethal: u64,
     /// リーサル読みにかかった時間（マイクロ秒）。
     pub race_micros: u64,
+}
+
+impl CompactStats {
+    fn add(&mut self, o: &CompactStats) {
+        self.leaves += o.leaves;
+        self.expanded += o.expanded;
+        self.capped += o.capped;
+        self.searches += o.searches;
+        self.opp_checks += o.opp_checks;
+        self.opp_lethal += o.opp_lethal;
+        self.opp_missed += o.opp_missed;
+        self.next_checks += o.next_checks;
+        self.next_lethal += o.next_lethal;
+        self.race_micros += o.race_micros;
+    }
 }
 
 fn fail(env: &Env, issue: SearchIssue) -> SearchFailure {
@@ -194,6 +210,74 @@ impl<'a> LeafSink<'a> {
         }
         self.pending.clear();
         Ok(())
+    }
+}
+
+/// 0..n の仕事を `threads` 本のスレッドで分け、結果を番号順に返す。
+///
+/// スレッドごとに評価待ちの列（`LeafSink`）を 1 つ持ち、全部終わってから葉の値を `done` で書き戻す。
+/// 仕事どうしは独立で、評価関数の値も局面だけで決まるので、結果はスレッドの数によらず同じになる。
+/// `threads` が 2 以上なら、評価関数は複数のスレッドから同時に呼ばれる。
+fn share<T: Send>(
+    n: usize,
+    threads: usize,
+    ev: &dyn Evaluator,
+    win: f32,
+    cs: &mut CompactStats,
+    job: impl Fn(usize, &mut LeafSink, &mut CompactStats) -> Result<T, SearchFailure> + Sync,
+    done: impl Fn(&mut T, &[f32]) + Sync,
+) -> Result<Vec<T>, SearchFailure> {
+    let next = AtomicUsize::new(0);
+    let work = || -> Result<(Vec<(usize, T)>, CompactStats), SearchFailure> {
+        let mut sink = LeafSink::new(ev, win);
+        let mut st = CompactStats::default();
+        let mut out = vec![];
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n {
+                break;
+            }
+            match job(i, &mut sink, &mut st) {
+                Ok(v) => out.push((i, v)),
+                Err(e) => {
+                    next.store(n, Ordering::Relaxed);
+                    return Err(e);
+                }
+            }
+        }
+        sink.flush()?;
+        for (_, v) in out.iter_mut() {
+            done(v, &sink.values);
+        }
+        Ok((out, st))
+    };
+    let k = threads.min(n).max(1);
+    let parts = if k == 1 {
+        vec![work()]
+    } else {
+        std::thread::scope(|s| {
+            let hs: Vec<_> = (1..k).map(|_| s.spawn(&work)).collect();
+            let mut v = vec![work()];
+            // 途中で落ちたスレッドの panic は、呼び出し元（guarded）まで伝える
+            v.extend(hs.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))));
+            v
+        })
+    };
+    let mut all: Vec<Option<T>> = (0..n).map(|_| None).collect();
+    for p in parts {
+        let (items, st) = p?;
+        cs.add(&st);
+        for (i, v) in items {
+            all[i] = Some(v);
+        }
+    }
+    Ok(all.into_iter().map(|v| v.expect("every job ran")).collect())
+}
+
+/// 葉の値を、評価の済んだ列から書き戻す。
+fn fill(leaves: &mut Vec<CLeaf>, values: &[f32]) {
+    for l in leaves.iter_mut() {
+        l.value = values[l.slot];
     }
 }
 
@@ -694,10 +778,22 @@ fn worlds_values(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| fail(root, SearchIssue::InvalidWorld))?;
     let burst = cfg.burst.as_deref();
+    let threads = cfg.threads.max(1);
     let mut lethal: Vec<Option<Vec<u16>>> = Vec::with_capacity(worlds.len());
-    for w in &worlds {
-        let mut st = Stats::default();
-        lethal.push(find_lethal(w, me, cfg.lethal_budget, burst, &mut st));
+    let found = share(
+        worlds.len(),
+        threads,
+        ev,
+        win,
+        cs,
+        |i, _, _| {
+            let mut st = Stats::default();
+            Ok((find_lethal(&worlds[i], me, cfg.lethal_budget, burst, &mut st), st))
+        },
+        |_, _| {},
+    )?;
+    for (line, st) in found {
+        lethal.push(line);
         stats.add(&st);
     }
     if let Some(e) = stats.first_error {
@@ -716,18 +812,15 @@ fn worlds_values(
         return Ok((out, true));
     }
 
-    // 自分の手番：世界を 1 つずつ探索し、葉は手順と値だけ残す
-    let mut sink = LeafSink::new(ev, win);
-    let mut leaves: Vec<Vec<CLeaf>> = Vec::with_capacity(worlds.len());
-    for w in &worlds {
-        leaves.push(plan(w, me, ev, &cfg.plan, forbidden, &mut sink, cs)?);
-    }
+    // 自分の手番：世界ごとに探索し、葉は手順と値だけ残す（1 スレッドが同時に持つのは 1 世界）
+    let own = |forbidden: &HashSet<u64>, cs: &mut CompactStats| {
+        share(worlds.len(), threads, ev, win, cs, |i, sink, st| plan(&worlds[i], me, ev, &cfg.plan, forbidden, sink, st), |l, v| fill(l, v))
+    };
+    let mut leaves: Vec<Vec<CLeaf>> = own(forbidden, cs)?;
     if !forbidden.is_empty() && !leaves.is_empty() && leaves.iter().all(|l| l.is_empty()) {
-        leaves.clear();
-        for w in &worlds {
-            leaves.push(plan(w, me, ev, &cfg.plan, &HashSet::new(), &mut sink, cs)?);
-        }
+        leaves = own(&HashSet::new(), cs)?;
     }
+    let mut sink = LeafSink::new(ev, win);
 
     // 勝ち筋の突き合わせ（元の `reconcile_wins`）
     {
@@ -756,10 +849,9 @@ fn worlds_values(
         }
     }
     sink.flush()?;
-    for group in leaves.iter_mut() {
-        for l in group.iter_mut() {
-            l.value = sink.values[l.slot];
-        }
+    // 突き合わせで足した葉だけ、まだ値が入っていない
+    for l in leaves.iter_mut().flatten().filter(|l| l.value.is_nan()) {
+        l.value = sink.values[l.slot];
     }
     drop(sink);
 
@@ -806,6 +898,26 @@ fn worlds_values(
             let env = replay(&worlds[w], &leaves[w][i].seq)?;
             if let Some(best) = deep_value(&env, opp, ev, &cfg.reply_plan, win, deeper.plies, deeper.top, cs)? {
                 reply_of.insert(k, -best);
+            }
+        }
+    } else if !needs.is_empty() && race.opp_nodes == 0 && race.next_nodes == 0 {
+        let none = HashSet::new();
+        let best = share(
+            needs.len(),
+            threads,
+            ev,
+            win,
+            cs,
+            |j, sink, st| {
+                let (w, _, i) = cands[needs[j]];
+                let env = replay(&worlds[w], &leaves[w][i].seq)?;
+                plan(&env, opp, ev, &cfg.reply_plan, &none, sink, st)
+            },
+            |l, v| fill(l, v),
+        )?;
+        for (rl, &k) in best.iter().zip(&needs) {
+            if let Some(b) = rl.iter().map(|l| l.value).fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x)))) {
+                reply_of.insert(k, -b);
             }
         }
     } else if !needs.is_empty() {
@@ -904,7 +1016,7 @@ fn abort(mut out: Analysis, cause: SearchFailure) -> Analysis {
 
 /// `analyze_with` と同じ探索を、局面を小さく持って行う。
 ///
-/// 方策による絞り込み（prior_k・step_prior_k）と leaf_top、複数スレッドは扱わないので、
+/// 方策による絞り込み（prior_k・step_prior_k）と leaf_top は扱わないので、
 /// それらが指定されているときは元の探索に任せる。
 pub fn analyze_compact(
     env: &mut Env,

@@ -10,6 +10,10 @@ public sealed class PolicyModel : IDisposable
     private readonly InferenceSession? _session;
     /// <summary>「unix:ソケットのパス」を渡したとき、価値の計算を頼む相手（stage16/value_server.py）。</summary>
     private readonly NetworkStream? _server;
+    /// <summary>「.tkn」を渡したとき、Transformer の価値を CPU で速く計算する部品（native/fasttoken）。</summary>
+    private readonly FastToken? _fast;
+    /// <summary>探索から C# を通さずに直接呼べる価値の計算。なければ null。</summary>
+    internal FastToken? Fast => _fast;
     private InferenceSession Session => _session ?? throw new InvalidOperationException("価値サーバーは価値だけを返します");
 
     public PolicyModel(string onnxPath)
@@ -20,6 +24,11 @@ public sealed class PolicyModel : IDisposable
             var sock = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified) { ReceiveTimeout = 120_000, SendTimeout = 120_000 };
             sock.Connect(new UnixDomainSocketEndPoint(onnxPath[5..]));
             _server = new NetworkStream(sock, ownsSocket: true);
+            return;
+        }
+        if (onnxPath.EndsWith(".tkn", StringComparison.Ordinal))
+        {
+            _fast = FastToken.Load(onnxPath);
             return;
         }
         if (!File.Exists(onnxPath)) throw new FileNotFoundException($"ONNX モデルが見つかりません: {onnxPath}");
@@ -43,6 +52,13 @@ public sealed class PolicyModel : IDisposable
     {
         // 入力用の配列は使い回す。呼ぶたびに n×1792 個の float を新しく確保すると、大きな配列が回収されるまでメモリが膨らむ
         int size = SwbNative.ObsSize;
+        if (_fast is not null)
+        {
+            _fast.Values(obs, n, output);
+            return;
+        }
+        // 探索が複数のスレッドから呼ぶことがある（--search threads=4）。入力の配列とソケットは 1 つなので順番に使う
+        lock (_gate)
         for (int start = 0; start < n; start += ValueBatch)
         {
             int m = Math.Min(ValueBatch, n - start);
@@ -72,10 +88,12 @@ public sealed class PolicyModel : IDisposable
     /// <summary>価値の計算を1回に流す局面数の上限（ONNX Runtime が確保するメモリはこの大きさで頭打ちになる）。</summary>
     public const int ValueBatch = 4096;
     private float[]? _valueInput;
+    private readonly object _gate = new();
 
     public void Dispose()
     {
         _session?.Dispose();
         _server?.Dispose();
+        _fast?.Dispose();
     }
 }

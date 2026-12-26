@@ -274,7 +274,10 @@ public static partial class SwbNative
             {
                 if (_model.IsAllocated) _model.Free();
                 _model = GCHandle.Alloc(model);
-                if (swb_teacher_set_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_model), alpha) != 0)
+                int r = model.Fast is { } fast
+                    ? swb_teacher_set_value_fn(_h, fast.Function, fast.Context, alpha)
+                    : swb_teacher_set_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_model), alpha);
+                if (r != 0)
                     throw new SwbNativeException(TakeError());
             }
         }
@@ -288,7 +291,10 @@ public static partial class SwbNative
             {
                 if (_oppModel.IsAllocated) _oppModel.Free();
                 _oppModel = GCHandle.Alloc(model);
-                if (swb_teacher_set_opp_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_oppModel)) != 0)
+                int r = model.Fast is { } fast
+                    ? swb_teacher_set_opp_value_fn(_h, fast.Function, fast.Context)
+                    : swb_teacher_set_opp_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_oppModel));
+                if (r != 0)
                     throw new SwbNativeException(TakeError());
             }
         }

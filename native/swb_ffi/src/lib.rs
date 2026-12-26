@@ -262,7 +262,8 @@ fn obs_key(obs: &[u8]) -> u128 {
     ((a.finish() as u128) << 64) | b.finish() as u128
 }
 
-// 探索は threads=1 で回すので、コールバックは常に呼び出し元のスレッドから呼ばれる
+// threads=1（既定）なら、コールバックは常に呼び出し元のスレッドから呼ばれる。
+// threads を 2 以上にするのは、f と ctx が複数のスレッドから同時に呼べるとき（libfasttoken の ft_value など）だけにすること
 unsafe impl Sync for CallbackEval {}
 
 impl Evaluator for CallbackEval {
@@ -321,9 +322,14 @@ impl CallbackEval {
         }
         // 観測を作ってキャッシュを引き、初めての観測だけをコールバックに VALUE_BATCH 局面ずつ渡す
         // （一度に渡す量で受け側のメモリのピークが決まるため）
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.map.len() > VALUE_CACHE_MAX {
-            cache.map.clear();
+        // 鍵を持ったままコールバックを呼ばない（threads が 2 以上のとき、ほかのスレッドの採点を待たせないため）。
+        // 同じ局面を 2 つのスレッドが同時に問い合わせることはあるが、値は同じになる
+        let lock = || self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut cache = lock();
+            if cache.map.len() > VALUE_CACHE_MAX {
+                cache.map.clear();
+            }
         }
         let cap = n.min(VALUE_BATCH);
         let mut buf = vec![0u8; cap * osz];
@@ -332,7 +338,8 @@ impl CallbackEval {
         let mut asked: Vec<(usize, bool, u128)> = Vec::with_capacity(cap);
         let mut later: Vec<(usize, bool, u128)> = vec![];
         let mut row = vec![0u8; osz];
-        let mut pending: std::collections::HashSet<u128> = std::collections::HashSet::new();
+        // この呼び出しで問い合わせた局面。値が決まるまでは NaN（表はほかのスレッドが空にすることがあるので、ここにも持つ）
+        let mut pending: HashMap<u128, f32> = HashMap::new();
         let fail = |out: &mut [f32]| {
             self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
             out.fill(f32::NAN);
@@ -344,14 +351,21 @@ impl CallbackEval {
                 Err(_) => return fail(out),
             };
             let key = obs_key(&row);
-            cache.asked += 1;
-            if let Some(&v) = cache.map.get(&key) {
-                cache.hits += 1;
+            let known = {
+                let mut cache = lock();
+                cache.asked += 1;
+                let v = cache.map.get(&key).copied();
+                cache.hits += (v.is_some() || pending.contains_key(&key)) as u64;
+                v
+            };
+            if let Some(v) = known {
+                // 同じ呼び出しの中で先に出た局面が、ほかのスレッドで採点されたときもここを通る
                 out[i] = mix(v, flip, heur[i]);
                 continue;
             }
-            if !pending.insert(key) {
-                cache.hits += 1;
+            if let std::collections::hash_map::Entry::Vacant(e) = pending.entry(key) {
+                e.insert(f32::NAN);
+            } else {
                 later.push((i, flip, key));
                 continue;
             }
@@ -362,7 +376,9 @@ impl CallbackEval {
                 if (f)(fctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
                     return fail(out);
                 }
+                let mut cache = lock();
                 for (j, &(slot, flip, key)) in asked.iter().enumerate() {
+                    pending.insert(key, vals[j]);
                     cache.map.insert(key, vals[j]);
                     out[slot] = mix(vals[j], flip, heur[slot]);
                 }
@@ -373,15 +389,17 @@ impl CallbackEval {
             if (f)(fctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
                 return fail(out);
             }
+            let mut cache = lock();
             for (j, &(slot, flip, key)) in asked.iter().enumerate() {
+                pending.insert(key, vals[j]);
                 cache.map.insert(key, vals[j]);
                 out[slot] = mix(vals[j], flip, heur[slot]);
             }
         }
         for (slot, flip, key) in later {
-            match cache.map.get(&key) {
-                Some(&v) => out[slot] = mix(v, flip, heur[slot]),
-                None => return fail(out),
+            match pending.get(&key) {
+                Some(&v) if v.is_finite() => out[slot] = mix(v, flip, heur[slot]),
+                _ => return fail(out),
             }
         }
     }
@@ -528,6 +546,15 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
         }
         // 探索の作りに関わる設定
         match name {
+            // 探索を分担するスレッドの数（compact のときだけ）。結果はスレッドの数によらず同じ。
+            // 2 以上にすると、価値のコールバックは複数のスレッドから同時に呼ばれる
+            "threads" => {
+                if !(1.0..=64.0).contains(&value) {
+                    return Err("threads must be in 1..=64".into());
+                }
+                t.cfg.threads = value as usize;
+                return Ok(0);
+            }
             "compact" => {
                 t.compact = value != 0.0;
                 t.lines.invalidate();

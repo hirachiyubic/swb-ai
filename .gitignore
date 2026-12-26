@@ -10,3 +10,4 @@ TestResults/
 native/swb_ffi/target/
 !native/bin/
 !native/bin/**
+native/fasttoken/libfasttoken.so
