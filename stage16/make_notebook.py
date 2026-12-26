@@ -1,6 +1,6 @@
-"""続きの学習用の stage16_token_v2_colab.ipynb と、Drive に置く token16_v2.zip を作る。python -B stage16/make_notebook.py --assets DIR --out DIR
+"""続きの学習用の stage16_token_v3_colab.ipynb と、Drive に置く token16_v3.zip を作る。python -B stage16/make_notebook.py --assets DIR --out DIR
 
-DIR（--assets）は段階15 の code フォルダ＋teacher.bin（写す元）＋fc50M.bin（5,000 万局版の全結合）＋start.pt（前回の policy.pt。Drive の last.pt が見つからないときに使う）。
+DIR（--assets）は段階15 の code フォルダ＋teacher.bin（写す元）＋fc50M.bin（5,000 万局版の全結合）＋start.pt（前回の policy.pt。Drive に前回の保存が見つからないときに使う）。
 """
 import argparse
 import ast
@@ -27,11 +27,11 @@ CELLS = [
     md("""
 # 段階16：Transformer（3 層）の自己対戦を続きから回す
 
-**始める前に 1 回だけ**：`token16_v2.zip` を Google Drive の **`swb/`** フォルダに置いてください（解凍しなくて大丈夫です）。前回の `swb/token16/token_v1/` は、そのまま残しておいてください。
+**始める前に 1 回だけ**：`token16_v3.zip` を Google Drive の **`swb/`** フォルダに置いてください（解凍しなくて大丈夫です）。前回の `swb/token16/token_v2/` は、そのまま残しておいてください。
 
-**A100 GPU ランタイム**を選び、「ランタイム → すべてのセルを実行」を押します。
+**A100 GPU ランタイム**を選び、「ランタイム → すべてのセルを実行」を押します。L4 でも動きますが、同じ時間で進む局数は A100 の半分ほどです。
 
-- 前回の `token_v1` の続きから始めます。`token_v1` は読むだけで、書き換えません。新しい保存先は `swb/token16/token_v2/` です。
+- 前回の `token_v2` の続きから始めます。`token_v2` は読むだけで、書き換えません。新しい保存先は `swb/token16/token_v3/` です。
 - 合計 `MINUTES` 分で終わります（途中の測定も含みます）。切れても、もう一度「すべてのセルを実行」を押せば、残りの時間だけ続きます。
 - 使うモデルは `policy.pt` です。
 
@@ -39,8 +39,8 @@ CELLS = [
 """),
     code("""
 # 設定
-RUN_NAME = 'token_v2'       # 新しい保存先の名前。同じ名前なら続きから
-FROM_RUN = 'token_v1'       # 続きの元にする前回の学習（書き換えない）
+RUN_NAME = 'token_v3'       # 新しい保存先の名前。同じ名前なら続きから
+FROM_RUN = 'token_v2'       # 続きの元にする前回の学習（書き換えない）
 MINUTES = 240               # この学習の合計時間（分）。学習率は、この終わりに向けて下がる
 AUTO_DISCONNECT = True      # 終わったらランタイムを切る
 """),
@@ -53,21 +53,21 @@ print(subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=c
 from google.colab import drive
 drive.mount('/content/drive')
 SWB = '/content/drive/MyDrive/swb'
-hit = [p for p in (f'{SWB}/token16_v2.zip', '/content/drive/MyDrive/token16_v2.zip', '/content/token16_v2.zip') if os.path.exists(p)]
+hit = [p for p in (f'{SWB}/token16_v3.zip', '/content/drive/MyDrive/token16_v3.zip', '/content/token16_v3.zip') if os.path.exists(p)]
 if not hit:
-    raise SystemExit('token16_v2.zip が見つかりません。Google Drive の swb フォルダに置いてから、もう一度実行してください')
+    raise SystemExit('token16_v3.zip が見つかりません。Google Drive の swb フォルダに置いてから、もう一度実行してください')
 if RUN_NAME == FROM_RUN:
     raise SystemExit('RUN_NAME は FROM_RUN と違う名前にしてください（前回の学習を上書きしないため）')
 SRC, OUT, OLD = '/content/token16', f'{SWB}/token16/{RUN_NAME}', f'{SWB}/token16/{FROM_RUN}'
 shutil.rmtree(SRC, ignore_errors=True); os.makedirs(f'{OUT}/pool', exist_ok=True)
 zipfile.ZipFile(hit[0]).extractall(SRC)
-START = f'{OLD}/last.pt' if os.path.exists(f'{OLD}/last.pt') else f'{SRC}/start.pt'
+START = next((p for p in (f'{OLD}/last.pt', f'{OLD}/policy.pt') if os.path.exists(p)), f'{SRC}/start.pt')
 if os.path.exists(f'{OUT}/last.pt'):
     print(f'{RUN_NAME} の続きから始めます')
 else:
-    for f in glob.glob(f'{OLD}/pool/*.pt'):  # 前回の過去の自分も、対戦相手に使う
+    for f in sorted(glob.glob(f'{OLD}/pool/*.pt'))[-12:]:  # 前回の過去の自分のうち新しい 12 個を、対戦相手に使う
         shutil.copy(f, f'{OUT}/pool/')
-    print('始める元:', START if START.startswith(OLD) else f'{START}（{FROM_RUN}/last.pt が見つからないので、zip に入れた前回の policy.pt を使います）')
+    print('始める元:', START if START.startswith(OLD) else f'zip に入れた {FROM_RUN} の重み（Drive に {FROM_RUN} の保存が見つからないため）')
 !pip -q install --no-deps {glob.glob(SRC + '/swb_core-*.whl')[0]}
 !pip -q install onnx onnxruntime
 subprocess.run([sys.executable, '-c', 'import swb_core, torch; print("準備ができました。PyTorch", torch.__version__)'], check=True)
@@ -99,7 +99,7 @@ ap.add_argument("--assets", type=Path, required=True)
 ap.add_argument("--out", type=Path, required=True)
 x = ap.parse_args()
 x.out.mkdir(parents=True, exist_ok=True)
-ZIP, NB = "token16_v2.zip", "stage16_token_v2_colab.ipynb"
+ZIP, NB = "token16_v3.zip", "stage16_token_v3_colab.ipynb"
 nb = {"cells": CELLS, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "A100"}, "kernelspec": {"display_name": "Python 3", "name": "python3"},
                                    "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 0}
 (HERE / NB).write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n")

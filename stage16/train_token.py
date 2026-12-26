@@ -166,18 +166,18 @@ def main():
     ap.add_argument("--horizon", type=int, default=32 if cuda else 16)
     ap.add_argument("--batch", type=int, default=8192 if cuda else 1024)
     ap.add_argument("--chunk", type=int, default=1024 if cuda else 128)
-    ap.add_argument("--lr", type=float, default=1e-4)
-    ap.add_argument("--lr-end", type=float, default=2e-5)
+    ap.add_argument("--lr", type=float, default=7e-5)
+    ap.add_argument("--lr-end", type=float, default=1e-5)
     ap.add_argument("--distill-lr", type=float, default=4e-4)
     ap.add_argument("--warmup", type=int, default=500)
     ap.add_argument("--clip", type=float, default=0.2)
     ap.add_argument("--ent", type=float, default=0.0015)
-    ap.add_argument("--ent-end", type=float, default=1e-4)
+    ap.add_argument("--ent-end", type=float, default=3e-4)
     ap.add_argument("--ema", type=float, default=0.9995, help="重みの平均の取り方（1 回の更新ごとに、前の平均を残す割合）")
     ap.add_argument("--past-frac", type=float, default=0.2)
-    ap.add_argument("--value-only", type=float, default=0.125, help="合法手を渡さず、価値だけを学ぶ局面の割合（探索の採点用）")
+    ap.add_argument("--value-only", type=float, default=0.25, help="合法手を渡さず、価値だけを学ぶ局面の割合（探索の採点用）")
     ap.add_argument("--eval-minutes", type=float, default=30)
-    ap.add_argument("--eval-games", type=int, default=4000)
+    ap.add_argument("--eval-games", type=int, default=6000)
     ap.add_argument("--save-minutes", type=float, default=5)
     ap.add_argument("--pool-minutes", type=float, default=20)
     ap.add_argument("--seed", type=int, default=1)
@@ -197,7 +197,7 @@ def main():
     st = torch.load(last, map_location="cpu", weights_only=False) if last.exists() else None
     first = torch.load(x.start, map_location="cpu", weights_only=False) if x.start and not st else None
     full = st or (first if first and "net" in first else None)  # 学習の状態ごと持っているもの（policy.pt だけなら None）
-    src = full["net"] if full else first
+    src = st["net"] if st else full.get("ema", full["net"]) if full else first  # 新しい学習は、ならした平均の重み（使うモデル）から始める
     torch.manual_seed(x.seed)
     net = (load(src) if src else TokenNet(torch.load(S15 / "space.pt", weights_only=False)["features"])).to(dev)
     critic = critic_of(None if full else teacher.critic_sd, dev)
@@ -219,6 +219,8 @@ def main():
         c["run_minutes"] = 0.0
         if src:
             atomic_save(src, x.out / "start.pt")
+            if c["samples"] >= x.distill_samples:  # 始めたときの自分も対戦相手に入れる
+                atomic_save(src, x.out / "pool" / f"s{c['samples'] / 1e6:09.2f}.pt")
     seed = x.seed * 1000 + c["steps"] % 1000 + int(time.time()) % 100000 * 1000
     rng, gen = random.Random(seed), torch.Generator(device=dev).manual_seed(seed)
     pfsp, me = Pfsp(1.0, rng, pf), Tok(net, dev, amp, x.chunk)
@@ -309,7 +311,7 @@ def main():
         ret = flat(adv + b_val)
         tl = flat(b_tl) if distill else None
         rows = torch.randperm(N * T, device=dev, generator=gen)
-        out, k = np.zeros(5), max(1, round(len(rows) / x.batch))
+        out, k = np.zeros(6), max(1, round(len(rows) / x.batch))
         for idx in rows.chunk(k):
             o, m, L = obs[idx], mask[idx], lrn[idx]
             vo = torch.rand(len(idx), device=dev, generator=gen) < x.value_only
@@ -348,7 +350,8 @@ def main():
                 optc.zero_grad(); (0.5 * lc).backward()
                 torch.nn.utils.clip_grad_norm_(critic.parameters(), 1.0); optc.step()
             var = y.var() + 1e-8
-            out += [ent_now.item(), stat[0].item(), stat[1].item(), 1 - (v - y).square().mean().item() / var.item(), 1 - (vc - y).square().mean().item() / var.item()]
+            out += [ent_now.item(), stat[0].item(), stat[1].item(), 1 - (v - y).square().mean().item() / var.item(), 1 - (vc - y).square().mean().item() / var.item(),
+                    1 - (v - y)[vo].square().mean().item() / var.item() if vo.any() else 0.0]
         return out / k
 
     def policy(n=None):
@@ -362,7 +365,7 @@ def main():
     def evaluate(raw=False, own=True):
         who = Tok(net if raw else ema, dev, amp, x.chunk)
         net.eval()
-        rivals = {"写す元の全結合": teacher, **{f"全結合 {k}": v for k, v in foes.items()}, **({"始めたときの自分": start} if start and own else {})}
+        rivals = {**({f"全結合 {k}": v for k, v in foes.items()} or {"写す元の全結合": teacher}), **({"始めたときの自分": start} if start and own else {})}
         for name, op in rivals.items():
             r = duel(who, op, dev, x.eval_games)
             with open(x.out / "eval.jsonl", "a") as f:
@@ -370,7 +373,7 @@ def main():
             say(f"強さ{'（ならす前の重み）' if raw else ''}：{name}に {r['win']:.1%} ± {r['se']:.1%}（先攻 {r['first']:.1%}・後攻 {r['second']:.1%}、{r['eval_games']:,} 局、先読みなし）")
 
     t_log = t_save = t_eval = t_pool = time.time()
-    acc, n_acc, g_acc, s_acc, tr, tl_ = np.zeros(5), 0, 0, 0, 0.0, 0.0
+    acc, n_acc, g_acc, s_acc, tr, tl_ = np.zeros(6), 0, 0, 0, 0.0, 0.0
     upd, base_min, base_run = 0, c["minutes"], c["run_minutes"]
     if src and not st and c["samples"] >= x.distill_samples:
         evaluate(own=False)  # 始める前の強さ。あとの数字と比べる基準
@@ -385,7 +388,7 @@ def main():
                 atomic_save(policy(), x.out / "pool" / f"s{c['samples'] / 1e6:09.2f}.pt")
                 say("写しを終えて、自己対戦の PPO に移ります")
                 evaluate(); t_eval = time.time()
-                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(5), 0, 0, 0, 0.0, 0.0, time.time()
+                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(6), 0, 0, 0, 0.0, 0.0, time.time()
             if not distill and upd % 15 == 0:
                 past, past_name = opponent(pfsp.pick(files()))
             prog = c["samples"] / x.distill_samples
@@ -408,12 +411,12 @@ def main():
             c["minutes"], c["run_minutes"] = base_min + (now - t_start) / 60, base_run + (now - t_start) / 60
             if now - t_log > 60:
                 a, dt = acc / n_acc, now - t_log
-                row = {"phase": "distill" if distill else "ppo", **c, "games_s": g_acc / dt, "samples_s": s_acc / dt, "ent": a[0], "kl": a[1], "agree_or_clip": a[2], "ev": a[3], "ev_oracle": a[4], "time": now}
+                row = {"phase": "distill" if distill else "ppo", **c, "games_s": g_acc / dt, "samples_s": s_acc / dt, "ent": a[0], "kl": a[1], "agree_or_clip": a[2], "ev": a[3], "ev_oracle": a[4], "ev_search": a[5], "time": now}
                 with open(x.out / "log.jsonl", "a") as f:
                     f.write(json.dumps(row) + "\n")
                 say(f"{'写し' if distill else 'PPO'} {c['samples'] / 1e6:.2f}M 局面・{c['games']:,} 局｜毎秒 {s_acc / dt:,.0f} 局面・{g_acc / dt:.1f} 局（対局 {tr / dt:.0%}・学習 {tl_ / dt:.0%}）｜"
-                    + (f"同じ手 {a[2]:.1%}・ずれ {a[1]:.3f}" if distill else f"KL {a[1]:.4f}・clip {a[2]:.2f}・{past_name} に {vs:.0%}") + f"｜エントロピー {a[0]:.3f}｜学習率 {lr:.1e}｜価値の説明率 {a[3]:.2f}（隠れた情報つき {a[4]:.2f}）")
-                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(5), 0, 0, 0, 0.0, 0.0, now
+                    + (f"同じ手 {a[2]:.1%}・ずれ {a[1]:.3f}" if distill else f"KL {a[1]:.4f}・clip {a[2]:.2f}・{past_name} に {vs:.0%}") + f"｜エントロピー {a[0]:.3f}｜学習率 {lr:.1e}｜価値の説明率 {a[3]:.2f}（先読み用 {a[5]:.2f}・隠れた情報つき {a[4]:.2f}）")
+                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(6), 0, 0, 0, 0.0, 0.0, now
             if now - t_save > 60 * x.save_minutes:
                 save(); t_save = time.time()
             if not distill and now - t_pool > 60 * x.pool_minutes:
@@ -423,7 +426,7 @@ def main():
                     f.unlink()
             if now - t_eval > 60 * x.eval_minutes:
                 evaluate(); t_eval = time.time()
-                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(5), 0, 0, 0, 0.0, 0.0, time.time()
+                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(6), 0, 0, 0, 0.0, 0.0, time.time()
     save()
     say("時間になったので保存して終わります")
     evaluate()
