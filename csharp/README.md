@@ -108,6 +108,8 @@ C# 経由（`arena_sim.py --deck-a`）でルールBotと戦わせると、ナイ
 `--value-alpha 0.5` なら、モデルと手書き評価を半々で混ぜます（既定 1 でモデルだけ）。ターン内の手順の絞り込みは手書き評価のままです。
 モデルは段階2の bc_policy.onnx でも段階3の ppo_policy.onnx でも、入力 obs[n,1792]・出力 value[n] の形なら使えます。2/8 で1手の中央値は 0.07秒程度です。
 
+`--value-model unix:/tmp/token.sock` なら、価値の計算を `stage16/value_server.py`（Transformer を PyTorch の bf16 で動かす）に頼みます。AMX のある CPU では、ONNX より速く計算できます（2 スレッドで毎秒約 1,400 局面）。
+
 ### 深い探索のメモリ（局面を小さく持つ探索）
 
 swb-core の探索は、読み終わった局面（葉）を複製のまま全部抱えます（1つ 50〜90KB、16/64 で1手に 4 万個超）。
