@@ -1,6 +1,6 @@
-"""stage16_token_colab.ipynb と、Drive に置く token16.zip を作る。python -B stage16/make_notebook.py --assets DIR --out DIR
+"""続きの学習用の stage16_token_v2_colab.ipynb と、Drive に置く token16_v2.zip を作る。python -B stage16/make_notebook.py --assets DIR --out DIR
 
-DIR（--assets）は段階15 の code フォルダ＋teacher.bin（写す元）＋init.pt（あれば、写しの途中の Transformer）。
+DIR（--assets）は段階15 の code フォルダ＋teacher.bin（写す元）＋fc50M.bin（5,000 万局版の全結合）＋start.pt（前回の policy.pt。Drive の last.pt が見つからないときに使う）。
 """
 import argparse
 import ast
@@ -25,50 +25,56 @@ def code(t):
 
 CELLS = [
     md("""
-# 段階16：ポケカ 1 位と同じ作りの Transformer（3 層）を学習する
+# 段階16：Transformer（3 層）の自己対戦を続きから回す
 
-**始める前に 1 回だけ**：`token16.zip` を Google Drive の **`swb/`** フォルダに置いてください（解凍しなくて大丈夫です）。
+**始める前に 1 回だけ**：`token16_v2.zip` を Google Drive の **`swb/`** フォルダに置いてください（解凍しなくて大丈夫です）。前回の `swb/token16/token_v1/` は、そのまま残しておいてください。
 
-**A100 GPU ランタイム**を選び、「ランタイム → すべてのセルを実行」を押します（L4 でも動きますが、数倍遅くなる見込みです）。
+**A100 GPU ランタイム**を選び、「ランタイム → すべてのセルを実行」を押します。
 
-1. **写し**：いまの全結合モデルの打ち方を写します。
-2. **自己対戦（PPO）**：全 7 クラスのデッキで自分自身と戦って強くなります。30 分ごとに、全結合モデルとの勝率を測ります。
+- 前回の `token_v1` の続きから始めます。`token_v1` は読むだけで、書き換えません。新しい保存先は `swb/token16/token_v2/` です。
+- 合計 `MINUTES` 分で終わります（途中の測定も含みます）。切れても、もう一度「すべてのセルを実行」を押せば、残りの時間だけ続きます。
+- 使うモデルは `policy.pt` です。
 
-保存先は Drive の `swb/token16/<RUN_NAME>/` です。切れても、もう一度「すべてのセルを実行」を押せば続きから進みます。
-
-**見どころ**：「強さ：写す元の全結合に ○%」が 50% を超えたら、いまの全結合モデルより強くなっています。
+**見どころ**：30 分ごとに出る「強さ」の行です。「始めたときの自分に ○%」が 50% をはっきり超えていれば、前回より強くなっています。
 """),
     code("""
 # 設定
-RUN_NAME = 'token_v1'       # 同じ名前なら続きから
-MINUTES = 240               # 学習する時間（分）
-DISTILL_SAMPLES = 60e6      # 写しに使う局面の数
+RUN_NAME = 'token_v2'       # 新しい保存先の名前。同じ名前なら続きから
+FROM_RUN = 'token_v1'       # 続きの元にする前回の学習（書き換えない）
+MINUTES = 240               # この学習の合計時間（分）。学習率は、この終わりに向けて下がる
 AUTO_DISCONNECT = True      # 終わったらランタイムを切る
 """),
     code("""
 # 1. マシンと Drive の確認
-import glob, os, shutil, subprocess, sys, time, zipfile
+import glob, os, shutil, subprocess, sys, zipfile
 if subprocess.run(['nvidia-smi'], capture_output=True).returncode:
     raise SystemExit('GPU がありません。「ランタイム → ランタイムのタイプを変更」で A100 か L4 を選んでください')
 print(subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader'], capture_output=True, text=True).stdout, 'CPU', os.cpu_count(), 'コア')
 from google.colab import drive
 drive.mount('/content/drive')
 SWB = '/content/drive/MyDrive/swb'
-hit = [p for p in (f'{SWB}/token16.zip', '/content/drive/MyDrive/token16.zip', '/content/token16.zip') if os.path.exists(p)]
+hit = [p for p in (f'{SWB}/token16_v2.zip', '/content/drive/MyDrive/token16_v2.zip', '/content/token16_v2.zip') if os.path.exists(p)]
 if not hit:
-    raise SystemExit('token16.zip が見つかりません。Google Drive の swb フォルダに置いてから、もう一度実行してください')
-SRC, OUT = '/content/token16', f'{SWB}/token16/{RUN_NAME}'
-shutil.rmtree(SRC, ignore_errors=True); os.makedirs(OUT, exist_ok=True)
+    raise SystemExit('token16_v2.zip が見つかりません。Google Drive の swb フォルダに置いてから、もう一度実行してください')
+if RUN_NAME == FROM_RUN:
+    raise SystemExit('RUN_NAME は FROM_RUN と違う名前にしてください（前回の学習を上書きしないため）')
+SRC, OUT, OLD = '/content/token16', f'{SWB}/token16/{RUN_NAME}', f'{SWB}/token16/{FROM_RUN}'
+shutil.rmtree(SRC, ignore_errors=True); os.makedirs(f'{OUT}/pool', exist_ok=True)
 zipfile.ZipFile(hit[0]).extractall(SRC)
+START = f'{OLD}/last.pt' if os.path.exists(f'{OLD}/last.pt') else f'{SRC}/start.pt'
+if os.path.exists(f'{OUT}/last.pt'):
+    print(f'{RUN_NAME} の続きから始めます')
+else:
+    for f in glob.glob(f'{OLD}/pool/*.pt'):  # 前回の過去の自分も、対戦相手に使う
+        shutil.copy(f, f'{OUT}/pool/')
+    print('始める元:', START if START.startswith(OLD) else f'{START}（{FROM_RUN}/last.pt が見つからないので、zip に入れた前回の policy.pt を使います）')
 !pip -q install --no-deps {glob.glob(SRC + '/swb_core-*.whl')[0]}
 !pip -q install onnx onnxruntime
 subprocess.run([sys.executable, '-c', 'import swb_core, torch; print("準備ができました。PyTorch", torch.__version__)'], check=True)
 """),
     code("""
 # 2. 学習（保存は 5 分ごと。切れたら、すべてのセルをもう一度実行）
-cmd = [sys.executable, '-u', '-B', 'train_token.py', '--out', OUT, '--minutes', str(MINUTES), '--distill-samples', str(DISTILL_SAMPLES)]
-if os.path.exists(f'{SRC}/init.pt'):
-    cmd += ['--init', f'{SRC}/init.pt']
+cmd = [sys.executable, '-u', '-B', 'train_token.py', '--out', OUT, '--minutes', str(MINUTES), '--start', START, '--foes', f'{SRC}/fc50M.bin']
 with open(f'{OUT}/train.log', 'a') as lf, subprocess.Popen(cmd, cwd=SRC, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1) as p:
     for line in p.stdout:
         if 'Warning' in line or 'warn(' in line or 'init.' in line:
@@ -81,7 +87,7 @@ if p.returncode:
 # 3. Bot で使う形に書き出して、終わる
 subprocess.run([sys.executable, '-B', 'export_token.py', f'{OUT}/policy.pt', f'{OUT}/onnx'], cwd=SRC, check=True)
 print(open(f'{OUT}/eval.jsonl').read())
-print('できたモデル:', OUT)
+print('できたモデル:', f'{OUT}/policy.pt')
 if AUTO_DISCONNECT:
     from google.colab import runtime
     drive.flush_and_unmount(); runtime.unassign()
@@ -89,19 +95,16 @@ if AUTO_DISCONNECT:
 ]
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--tag", default="", help="別の重みで作るときの名前。zip・ノートブック・保存先の名前が変わり、元のものと混ざらない")
 ap.add_argument("--assets", type=Path, required=True)
 ap.add_argument("--out", type=Path, required=True)
 x = ap.parse_args()
 x.out.mkdir(parents=True, exist_ok=True)
-ZIP, NB = f"token16{x.tag}.zip", f"stage16_token{x.tag}_colab.ipynb"
-for c in CELLS:
-    c["source"] = [l.replace("token16.zip", ZIP).replace("token_v1", f"token{x.tag}_v1") for l in c["source"]]
+ZIP, NB = "token16_v2.zip", "stage16_token_v2_colab.ipynb"
 nb = {"cells": CELLS, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "A100"}, "kernelspec": {"display_name": "Python 3", "name": "python3"},
                                    "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 0}
 (HERE / NB).write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n")
 (x.out / NB).write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n")
 with zipfile.ZipFile(x.out / ZIP, "w", zipfile.ZIP_DEFLATED) as z:
-    for f in [*(x.assets / n for n in FILES), *(HERE / n for n in MINE), x.assets / "teacher.bin", *x.assets.glob("init.pt"), *x.assets.glob("swb_core-*.whl")]:
+    for f in [*(x.assets / n for n in FILES), *(HERE / n for n in MINE), x.assets / "teacher.bin", x.assets / "fc50M.bin", x.assets / "start.pt", *x.assets.glob("swb_core-*.whl")]:
         z.write(f, f.name)
 print("作りました:", x.out, round((x.out / ZIP).stat().st_size / 1e6), "MB")

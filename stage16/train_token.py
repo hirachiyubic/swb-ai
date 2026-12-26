@@ -7,7 +7,9 @@
    （clip 0.2・γ 0.999・λ 0.95・AdamW 1e-4・ウォームアップ 500・1 周）。相手の 2 割は過去のモデル。
    GAE の価値は、隠れた情報を見る価値ネット（段階15 と同じ全結合。学習のときだけ使う）。
 
-RUN/last.pt があれば続きから。RUN/policy.pt が使うモデル、RUN/log.jsonl が記録、RUN/eval.jsonl が写す元（全結合）への勝率。
+RUN/last.pt があれば続きから。なければ --start（別の学習の last.pt か policy.pt）から新しい学習として始め、元のフォルダには書き込まない。
+学習率と、新しい手を試す強さは、--minutes（この学習の合計時間）の終わりに向けて下げる。
+RUN/policy.pt が使うモデル（学習中の重みをならした平均）、RUN/policy_raw.pt がならす前、RUN/log.jsonl が記録、RUN/eval.jsonl が強さ。
 """
 import argparse
 import contextlib
@@ -156,20 +158,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--teacher", type=Path, default=HERE / "teacher.bin", help="写す元（段階15 の受け渡し .bin）")
-    ap.add_argument("--init", type=Path, help="Transformer の .pt から始める（写しの途中でも、PPO でも）")
-    ap.add_argument("--minutes", type=float, default=0)
+    ap.add_argument("--start", type=Path, help="Transformer の policy.pt か、学習の状態を丸ごと持つ last.pt から始める（写しの途中でも、PPO でも）")
+    ap.add_argument("--foes", type=Path, nargs="*", default=[], help="対戦相手と強さの測定に足す全結合モデル（.bin）")
+    ap.add_argument("--minutes", type=float, default=0, help="この学習の合計時間。切れて続きから始めても、合計で数える")
     ap.add_argument("--distill-samples", type=float, default=60e6, help="写しに使う局面の数")
     ap.add_argument("--envs", type=int, default=4096 if cuda else 512)
     ap.add_argument("--horizon", type=int, default=32 if cuda else 16)
     ap.add_argument("--batch", type=int, default=8192 if cuda else 1024)
     ap.add_argument("--chunk", type=int, default=1024 if cuda else 128)
     ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--lr-end", type=float, default=2e-5)
     ap.add_argument("--distill-lr", type=float, default=4e-4)
     ap.add_argument("--warmup", type=int, default=500)
     ap.add_argument("--clip", type=float, default=0.2)
-    ap.add_argument("--ent", type=float, default=0.003)
+    ap.add_argument("--ent", type=float, default=0.0015)
     ap.add_argument("--ent-end", type=float, default=1e-4)
-    ap.add_argument("--ent-samples", type=float, default=2e9, help="この数の局面をかけて、新しい手を試す強さを ent → ent-end に下げる")
+    ap.add_argument("--ema", type=float, default=0.9995, help="重みの平均の取り方（1 回の更新ごとに、前の平均を残す割合）")
     ap.add_argument("--past-frac", type=float, default=0.2)
     ap.add_argument("--value-only", type=float, default=0.125, help="合法手を渡さず、価値だけを学ぶ局面の割合（探索の採点用）")
     ap.add_argument("--eval-minutes", type=float, default=30)
@@ -191,21 +195,30 @@ def main():
     teacher = Fc(x.teacher, dev, critic=True)
     last = x.out / "last.pt"
     st = torch.load(last, map_location="cpu", weights_only=False) if last.exists() else None
-    src = st["net"] if st else torch.load(x.init, map_location="cpu", weights_only=False) if x.init else None
+    first = torch.load(x.start, map_location="cpu", weights_only=False) if x.start and not st else None
+    full = st or (first if first and "net" in first else None)  # 学習の状態ごと持っているもの（policy.pt だけなら None）
+    src = full["net"] if full else first
     torch.manual_seed(x.seed)
     net = (load(src) if src else TokenNet(torch.load(S15 / "space.pt", weights_only=False)["features"])).to(dev)
-    critic = critic_of(None if st else teacher.critic_sd, dev)
-    if st:
-        critic.load_state_dict(st["critic_full"])
+    critic = critic_of(None if full else teacher.critic_sd, dev)
+    if full:
+        critic.load_state_dict(full["critic_full"])
+    ema = load(st["ema"] if st and "ema" in st else ckpt(net)).to(dev).eval()
     decay = [p for p in net.parameters() if p.ndim > 1]
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": 1e-4}, {"params": [p for p in net.parameters() if p.ndim < 2], "weight_decay": 0.0}], lr=x.lr, fused=True)
     optc = torch.optim.AdamW(critic.parameters(), lr=x.lr, weight_decay=1e-4, fused=True)
-    c = {"samples": 0, "games": 0, "steps": 0, "ppo_samples": 0, "ppo_steps": 0, "minutes": 0.0}
+    c = {"samples": 0, "games": 0, "steps": 0, "ppo_samples": 0, "ppo_steps": 0, "minutes": 0.0, "run_minutes": 0.0}
     pf = None
     if src:
         c.update(src.get("count", {}))
-    if st:
-        opt.load_state_dict(st["opt"]); optc.load_state_dict(st["optc"]); pf = st["pfsp"]
+    if full:
+        opt.load_state_dict(full["opt"]); optc.load_state_dict(full["optc"]); pf = full["pfsp"]
+    else:
+        c["ppo_steps"] = 0  # オプティマイザの記憶がないので、学習率のならし運転からやり直す
+    if not st:
+        c["run_minutes"] = 0.0
+        if src:
+            atomic_save(src, x.out / "start.pt")
     seed = x.seed * 1000 + c["steps"] % 1000 + int(time.time()) % 100000 * 1000
     rng, gen = random.Random(seed), torch.Generator(device=dev).manual_seed(seed)
     pfsp, me = Pfsp(1.0, rng, pf), Tok(net, dev, amp, x.chunk)
@@ -221,9 +234,16 @@ def main():
     b_logp, b_val, b_rew, b_done = z(), z(), z(), z()
     b_tl = None
     past, past_name = teacher, "teacher"
+    foes = {f.stem: Fc(f, dev) for f in x.foes}
+    start = Tok(load(torch.load(x.out / "start.pt", map_location="cpu", weights_only=False)).to(dev).eval(), dev, amp, x.chunk) if (x.out / "start.pt").exists() else None
 
     def files():
-        return [Path("teacher"), *sorted((x.out / "pool").glob("*.pt"))]
+        return [Path("teacher"), *map(Path, foes), *sorted((x.out / "pool").glob("*.pt"))]
+
+    def opponent(f):
+        if f.name == "teacher" or f.name in foes:
+            return foes.get(f.name, teacher), f.name
+        return Tok(load(torch.load(f, map_location="cpu", weights_only=False)).to(dev).eval(), dev, amp, x.chunk), f.stem
 
     def infer(lo, hi, beta):
         o_np, m_np = ar.views() if lo == 0 else (ar.obs.reshape(N, OBS), ar.mask.reshape(N, A))
@@ -321,6 +341,8 @@ def main():
                 q["lr"] = lr * min(1.0, (c["steps"] if distill else c["ppo_steps"]) / x.warmup)
             if torch.isfinite(loss):
                 opt.step()
+                with torch.no_grad():
+                    torch._foreach_lerp_(list(ema.parameters()), list(net.parameters()), 1 - x.ema if not distill else 1.0)
             if not distill:
                 lc = (vc - y).square().mean()
                 optc.zero_grad(); (0.5 * lc).backward()
@@ -329,25 +351,32 @@ def main():
             out += [ent_now.item(), stat[0].item(), stat[1].item(), 1 - (v - y).square().mean().item() / var.item(), 1 - (vc - y).square().mean().item() / var.item()]
         return out / k
 
-    def policy(**k):
-        return ckpt(net, count=dict(c), **k)
+    def policy(n=None):
+        return ckpt(n or net, count=dict(c))
 
     def save():
-        atomic_save({"net": policy(), "critic_full": critic.state_dict(), "opt": opt.state_dict(), "optc": optc.state_dict(), "pfsp": pfsp.stats}, last)
-        atomic_save(policy(), x.out / "policy.pt")
+        atomic_save({"net": policy(), "ema": policy(ema), "critic_full": critic.state_dict(), "opt": opt.state_dict(), "optc": optc.state_dict(), "pfsp": pfsp.stats}, last)
+        atomic_save(policy(ema), x.out / "policy.pt")
+        atomic_save(policy(), x.out / "policy_raw.pt")
 
-    def evaluate():
+    def evaluate(raw=False, own=True):
+        who = Tok(net if raw else ema, dev, amp, x.chunk)
         net.eval()
-        r = {**duel(me, teacher, dev, x.eval_games), **c, "time": time.time()}
-        with open(x.out / "eval.jsonl", "a") as f:
-            f.write(json.dumps(r) + "\n")
-        say(f"強さ：写す元の全結合に {r['win']:.1%} ± {r['se']:.1%}（先攻 {r['first']:.1%}・後攻 {r['second']:.1%}、{r['eval_games']:,} 局、先読みなし）")
+        rivals = {"写す元の全結合": teacher, **{f"全結合 {k}": v for k, v in foes.items()}, **({"始めたときの自分": start} if start and own else {})}
+        for name, op in rivals.items():
+            r = duel(who, op, dev, x.eval_games)
+            with open(x.out / "eval.jsonl", "a") as f:
+                f.write(json.dumps({"vs": name, "raw": raw, **r, **c, "time": time.time()}, ensure_ascii=False) + "\n")
+            say(f"強さ{'（ならす前の重み）' if raw else ''}：{name}に {r['win']:.1%} ± {r['se']:.1%}（先攻 {r['first']:.1%}・後攻 {r['second']:.1%}、{r['eval_games']:,} 局、先読みなし）")
 
     t_log = t_save = t_eval = t_pool = time.time()
     acc, n_acc, g_acc, s_acc, tr, tl_ = np.zeros(5), 0, 0, 0, 0.0, 0.0
-    upd, base_min = 0, c["minutes"]
+    upd, base_min, base_run = 0, c["minutes"], c["run_minutes"]
+    if src and not st and c["samples"] >= x.distill_samples:
+        evaluate(own=False)  # 始める前の強さ。あとの数字と比べる基準
+        t_log = t_eval = time.time()
     with contextlib.suppress(KeyboardInterrupt):
-        while not x.minutes or time.time() - t_start < 60 * x.minutes:
+        while not x.minutes or c["run_minutes"] < x.minutes:
             distill = c["samples"] < x.distill_samples
             if distill and b_tl is None:
                 b_tl = z(A)
@@ -355,10 +384,10 @@ def main():
                 b_tl = None
                 atomic_save(policy(), x.out / "pool" / f"s{c['samples'] / 1e6:09.2f}.pt")
                 say("写しを終えて、自己対戦の PPO に移ります")
-                evaluate(); t_eval = t_log = time.time()
+                evaluate(); t_eval = time.time()
+                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(5), 0, 0, 0, 0.0, 0.0, time.time()
             if not distill and upd % 15 == 0:
-                f = pfsp.pick(files())
-                past, past_name = (teacher, "teacher") if f.name == "teacher" else (Tok(load(torch.load(f, map_location="cpu", weights_only=False)).to(dev).eval(), dev, amp, x.chunk), f.stem)
+                past, past_name = opponent(pfsp.pick(files()))
             prog = c["samples"] / x.distill_samples
             beta = max(0.0, 1 - 1.5 * prog) if distill else None
             ta = time.time()
@@ -367,7 +396,8 @@ def main():
             if distill:
                 lr, ent = x.lr + (x.distill_lr - x.lr) * 0.5 * (1 + math.cos(math.pi * min(1, prog))), 0
             else:
-                lr, ent = x.lr, x.ent_end + (x.ent - x.ent_end) * max(0.0, 1 - c["ppo_samples"] / x.ent_samples)
+                left = max(0.0, 1 - c["run_minutes"] / x.minutes) if x.minutes else 1.0  # 残り時間の割合
+                lr, ent = x.lr_end + (x.lr - x.lr_end) * 0.5 * (1 - math.cos(math.pi * left)), x.ent_end + (x.ent - x.ent_end) * left
             acc += learn(adv, distill, ent, lr); n_acc += 1
             tr += tb - ta; tl_ += time.time() - tb
             upd += 1; g_acc += g; s_acc += N * T
@@ -375,14 +405,14 @@ def main():
             if not cuda and upd % 10 == 0:  # 局面ごとに形が違うので、使い終わったメモリがたまり続ける。ときどき返す
                 libc.malloc_trim(0)
             now = time.time()
-            c["minutes"] = base_min + (now - t_start) / 60
+            c["minutes"], c["run_minutes"] = base_min + (now - t_start) / 60, base_run + (now - t_start) / 60
             if now - t_log > 60:
                 a, dt = acc / n_acc, now - t_log
                 row = {"phase": "distill" if distill else "ppo", **c, "games_s": g_acc / dt, "samples_s": s_acc / dt, "ent": a[0], "kl": a[1], "agree_or_clip": a[2], "ev": a[3], "ev_oracle": a[4], "time": now}
                 with open(x.out / "log.jsonl", "a") as f:
                     f.write(json.dumps(row) + "\n")
                 say(f"{'写し' if distill else 'PPO'} {c['samples'] / 1e6:.2f}M 局面・{c['games']:,} 局｜毎秒 {s_acc / dt:,.0f} 局面・{g_acc / dt:.1f} 局（対局 {tr / dt:.0%}・学習 {tl_ / dt:.0%}）｜"
-                    + (f"同じ手 {a[2]:.1%}・ずれ {a[1]:.3f}" if distill else f"KL {a[1]:.4f}・clip {a[2]:.2f}・{past_name} に {vs:.0%}") + f"｜エントロピー {a[0]:.3f}｜価値の説明率 {a[3]:.2f}（隠れた情報つき {a[4]:.2f}）")
+                    + (f"同じ手 {a[2]:.1%}・ずれ {a[1]:.3f}" if distill else f"KL {a[1]:.4f}・clip {a[2]:.2f}・{past_name} に {vs:.0%}") + f"｜エントロピー {a[0]:.3f}｜学習率 {lr:.1e}｜価値の説明率 {a[3]:.2f}（隠れた情報つき {a[4]:.2f}）")
                 acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(5), 0, 0, 0, 0.0, 0.0, now
             if now - t_save > 60 * x.save_minutes:
                 save(); t_save = time.time()
@@ -392,10 +422,12 @@ def main():
                 for f in old[1:-20:2] if len(old) > 40 else []:
                     f.unlink()
             if now - t_eval > 60 * x.eval_minutes:
-                evaluate(); t_eval = t_log = time.time()
+                evaluate(); t_eval = time.time()
+                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(5), 0, 0, 0, 0.0, 0.0, time.time()
     save()
     say("時間になったので保存して終わります")
     evaluate()
+    evaluate(raw=True)
 
 
 if __name__ == "__main__":
