@@ -116,6 +116,14 @@ public static class Decks
         [11123110] = 3, [11123310] = 3, [11124110] = 3, [11124120] = 3,
     };
 
+    /// <summary>第11弾の兎ビショップ。svsim-s11-usagi と同じ40枚（2026-12-26）。1億局モデルで、ランキングのデッキ相手に 58.8%（6,387局）とビショップの2番目。調教師3枚・加工人2枚でアイテールなし。</summary>
+    public static readonly IReadOnlyDictionary<int, int> BishopUsagi11 = new Dictionary<int, int>
+    {
+        [10061210] = 2, [10062210] = 3, [10861110] = 3, [10861120] = 2, [10863110] = 3,
+        [10864120] = 3, [10962120] = 3, [11001110] = 2, [11002110] = 2, [11061110] = 2,
+        [11062110] = 3, [11062310] = 3, [11063110] = 3, [11063310] = 3, [11064110] = 3,
+    };
+
     public const int NemesisClassId = 7;
 
     /// <summary>名前（nemesis / nightmare / royal / bishop / nightmare11 / royal-snow）からデッキを引く。</summary>
@@ -128,13 +136,14 @@ public static class Decks
         "bishop" => Bishop,
         "bishop-rabbit11" => BishopRabbit11,
         "bishop-aether11" => BishopAether11,
+        "bishop-usagi11" => BishopUsagi11,
         "royal-turn11" => RoyalTurn11,
         "nightmare11" => Nightmare11,
         "royal-snow" => RoyalSnow,
         "royal-enhance" => RoyalEnhance,
         "nightmare11-mid" => Nightmare11Mid,
         "nightmare11-revive" => Nightmare11Revive,
-        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop / bishop-rabbit11 / bishop-aether11 / royal-turn11 / nightmare11 / royal-snow / royal-enhance / nightmare11-mid / nightmare11-revive のどれかです（{name}）"),
+        _ => throw new ArgumentException($"--deck は nemesis / nightmare / royal / bishop / bishop-rabbit11 / bishop-aether11 / bishop-usagi11 / royal-turn11 / nightmare11 / royal-snow / royal-enhance / nightmare11-mid / nightmare11-revive のどれかです（{name}）"),
     };
 
     /// <summary>
