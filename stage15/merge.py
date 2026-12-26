@@ -82,7 +82,7 @@ while not head.get("done"):
         used[w] = max(used.get(w, 0), s)
     seen = {**head.get("seen", {}), **{w: now for w in ready}}
     old_games, games, no = games, games + total, no + 1
-    head = {"games": games, "used": used, "seen": seen, "done": games >= C["goal_games"], "time": time.time()}
+    head = {"games": games, "used": used, "seen": seen, "done": games >= C.get("stop_games", C["goal_games"]), "time": time.time()}
     write_bin(x.root / "global" / f"g{no:06d}.bin", G, False, **{k: v for k, v in head.items() if k != "time"})
     if games // C["pool_games"] > old_games // C["pool_games"]:
         write_bin(x.root / "pool" / f"p{no:06d}.bin", G[:sp.n_net], True, games=games)
