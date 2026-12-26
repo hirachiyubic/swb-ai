@@ -4,7 +4,8 @@
 
 1. 写し：いまの全結合モデル（--teacher）の手の確率と形勢判断を写す。はじめは全結合が打ち、だんだん Transformer が打つ。
 2. PPO：両方の席に 172 種のデッキをクラス均等で配る自己対戦。報酬は勝敗だけ。設定は 1 位と同じ
-   （clip 0.2・γ 0.999・λ 0.95・AdamW 1e-4・ウォームアップ 500・1 周）。相手の 2 割は過去のモデル。
+   （clip 0.2・λ 0.95・AdamW・ウォームアップ 500・1 周）だが、割引はしない（γ 1）。相手の 2 割は過去のモデル。
+   方策は advantage の大きい 4 割の局面だけで学び、対局を進める間に次の手を計算する（どちらも速さのため。README の「L4 向け」）。
    GAE の価値は、隠れた情報を見る価値ネット（段階15 と同じ全結合。学習のときだけ使う）。
 
 RUN/last.pt があれば続きから。なければ --start（別の学習の last.pt か policy.pt）から新しい学習として始め、元のフォルダには書き込まない。
@@ -20,7 +21,9 @@ import os
 import random
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault("GOMP_SPINCOUNT", "1000")
 for k in ("ONEDNN_PRIMITIVE_CACHE_CAPACITY", "LRU_CACHE_CAPACITY"):  # CPU：形ごとに残る計算の下ごしらえを、ため込まない
@@ -123,6 +126,11 @@ def make_decks(rng, kinds=None, file="decks15.json"):
     return d
 
 
+def extra_pp(ar, lo, hi):
+    """Arena.extra_pp_rule（後攻のエクストラPPを本番と同じ使い方だけにする）を、枠 [lo, hi) だけにかける。"""
+    Arena.extra_pp_rule(SimpleNamespace(n=hi - lo, obs=ar.obs[lo * OBS:hi * OBS], mask=ar.mask[lo * A:hi * A], env=SimpleNamespace(game=lambda i: ar.env.game(lo + i))))
+
+
 def duel(a, b, dev, games=2000, seed=4242, threads=os.cpu_count()):
     """a の勝率（Greedy、先読みなし、上位デッキをクラス均等）。同じ種で a と b を入れ替えて半分ずつ打つ。始めた順に games 局を最後まで数える。"""
     res, late = [], []
@@ -165,17 +173,20 @@ def main():
     ap.add_argument("--envs", type=int, default=4096 if cuda else 512)
     ap.add_argument("--horizon", type=int, default=32 if cuda else 16)
     ap.add_argument("--batch", type=int, default=8192 if cuda else 1024)
-    ap.add_argument("--chunk", type=int, default=1024 if cuda else 128)
+    ap.add_argument("--chunk", type=int, default=0 if cuda else 128, help="一度に Transformer に通す局面の数（0 = はじめに測って速いものを選ぶ）")
     ap.add_argument("--lr", type=float, default=7e-5)
-    ap.add_argument("--lr-end", type=float, default=1e-5)
+    ap.add_argument("--lr-end", type=float, default=5e-6)
     ap.add_argument("--distill-lr", type=float, default=4e-4)
     ap.add_argument("--warmup", type=int, default=500)
     ap.add_argument("--clip", type=float, default=0.2)
     ap.add_argument("--ent", type=float, default=0.0015)
     ap.add_argument("--ent-end", type=float, default=3e-4)
     ap.add_argument("--ema", type=float, default=0.9995, help="重みの平均の取り方（1 回の更新ごとに、前の平均を残す割合）")
+    ap.add_argument("--keep", type=float, default=0.4, help="PPO で方策を学ぶ局面の割合。有利・不利の見込み違い（advantage）の大きい順に選ぶ")
+    ap.add_argument("--gamma", type=float, default=1.0)
+    ap.add_argument("--split", type=int, default=0, help="対局を何組に分け、片方を進める間にもう片方の手を選ぶか（0 = はじめに 1 と 2 を測って速い方）")
     ap.add_argument("--past-frac", type=float, default=0.2)
-    ap.add_argument("--value-only", type=float, default=0.25, help="合法手を渡さず、価値だけを学ぶ局面の割合（探索の採点用）")
+    ap.add_argument("--value-only", type=float, default=0.2, help="合法手を渡さず、価値だけを学ぶ局面の割合（先読みの採点用）。全部の局面からかたよりなく選ぶ")
     ap.add_argument("--eval-minutes", type=float, default=30)
     ap.add_argument("--eval-games", type=int, default=6000)
     ap.add_argument("--save-minutes", type=float, default=5)
@@ -183,6 +194,13 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     x = ap.parse_args()
     t_start = time.time()
+    tune = {}  # 速さを測って決めるもの：名前 → [(候補, かかった秒の一覧)]
+    if not x.chunk:
+        x.chunk, tune["chunk"] = 1024, [(1024, []), (2048, []), (4096, [])]
+    if not x.split:
+        x.split = 1
+        if cuda:
+            tune["split"] = [(1, []), (2, [])]
     libc = ctypes.CDLL(None)
     dev = torch.device("cuda" if cuda else "cpu")
     half = torch.bfloat16 if not cuda or torch.cuda.is_bf16_supported(including_emulation=False) else None
@@ -226,6 +244,7 @@ def main():
     pfsp, me = Pfsp(1.0, rng, pf), Tok(net, dev, amp, x.chunk)
     N, T = x.envs, x.horizon
     ar = Arena(N, os.cpu_count(), make_decks(rng), x.past_frac, seed, rng, 0.6)
+    extra_pp(ar, 0, N)
     past_slot, seat = torch.from_numpy(ar.past).to(dev), torch.from_numpy(ar.my_seat)
     say(f"{torch.cuda.get_device_name() if cuda else 'CPU'}｜Transformer {net.cfg['layers']} 層・幅 {net.cfg['d']}（{sum(p.numel() for p in net.parameters()) / 1e6:.2f}M）｜同時対戦 {N:,} × {T} 手"
         f"｜これまで {c['samples'] / 1e6:.2f}M 局面・{c['games']:,} 局｜{'写し' if c['samples'] < x.distill_samples else 'PPO'}から")
@@ -247,8 +266,10 @@ def main():
             return foes.get(f.name, teacher), f.name
         return Tok(load(torch.load(f, map_location="cpu", weights_only=False)).to(dev).eval(), dev, amp, x.chunk), f.stem
 
+    stepper = ThreadPoolExecutor(1)  # 対局は 1 本の列で順に進める（中は全コアで分担）
+
     def infer(lo, hi, beta):
-        o_np, m_np = ar.views() if lo == 0 else (ar.obs.reshape(N, OBS), ar.mask.reshape(N, A))
+        o_np, m_np = (ar.obs.reshape(N, OBS), ar.mask.reshape(N, A))
         s = slice(lo, hi)
         o = torch.from_numpy(o_np[s]).to(dev)
         m = merge(o, torch.from_numpy(m_np[s]).to(dev).bool())
@@ -278,81 +299,135 @@ def main():
         return a.cpu().numpy(), out
 
     def rollout(beta):
-        games, w, k = 0, 0.0, 0
-        for t in range(T):
-            a, out = infer(0, N, beta)
-            for key, buf in (("obs", b_obs), ("mask", b_mask), ("orc", b_orc), ("dp", b_dp), ("val", b_val), ("logp", b_logp), ("act", b_act), ("learn", b_learn)):
-                buf[t] = out[key]
-            if beta is not None:
-                b_tl[t] = out["tl"]
-            acting = ar.dp.astype(np.int64)
-            ar.step(a)
-            b_rew[t], b_done[t] = torch.from_numpy(ar.rew).to(dev), torch.from_numpy(ar.done.astype(np.float32)).to(dev)
-            di = np.flatnonzero(ar.done)
+        cut = [N * i // x.split for i in range(x.split + 1)]
+        parts, jobs, tally = list(zip(cut, cut[1:])), [None] * x.split, []
+
+        def advance(t, lo, hi, a):  # CPU で対局を進める。計算は別スレッドで続けられる
+            acting = ar.dp[lo:hi].astype(np.int64)
+            ar.step(a, lo, hi)
+            rew, done = ar.rew[lo:hi].copy(), ar.done[lo:hi].copy()
+            di = lo + np.flatnonzero(done)
             for i in di[ar.past[di]]:
-                w += 0.5 if ar.rew[i] == 0 else float((ar.rew[i] > 0) == (acting[i] == ar.my_seat[i]))
-                k += 1
-            games += len(di)
+                tally.append((0.5 if ar.rew[i] == 0 else float((ar.rew[i] > 0) == (acting[i - lo] == ar.my_seat[i])), 1))
             ar.redeal(di)
+            extra_pp(ar, lo, hi)
+            return rew, done.astype(np.float32), len(di)
+
+        def settle(j):  # 組 j の対局が進み終わるのを待ち、結果を書く
+            if jobs[j] is None:
+                return 0
+            (t, lo, hi), f = jobs[j]
+            rew, done, g = f.result()
+            b_rew[t, lo:hi], b_done[t, lo:hi] = torch.from_numpy(rew).to(dev), torch.from_numpy(done).to(dev)
+            jobs[j] = None
+            return g
+
+        games = 0
+        for t in range(T):
+            for j, (lo, hi) in enumerate(parts):
+                games += settle(j)
+                a, out = infer(lo, hi, beta)
+                for key, buf in (("obs", b_obs), ("mask", b_mask), ("orc", b_orc), ("dp", b_dp), ("val", b_val), ("logp", b_logp), ("act", b_act), ("learn", b_learn)):
+                    buf[t, lo:hi] = out[key]
+                if beta is not None:
+                    b_tl[t, lo:hi] = out["tl"]
+                jobs[j] = (t, lo, hi), stepper.submit(advance, t, lo, hi, a)
+        games += sum(settle(j) for j in range(x.split))
+        w, k = sum(v for v, _ in tally), len(tally)
         with torch.no_grad(), amp():
             nv = critic(torch.from_numpy(ar.obs.reshape(N, OBS)).to(dev), torch.from_numpy(ar.orc.reshape(N, ORC)).to(dev)).float()
         nd, last_a, adv = torch.from_numpy(ar.dp.astype(np.int64)).to(dev), torch.zeros(N, device=dev), torch.zeros(T, N, device=dev)
         for t in reversed(range(T)):  # 手番が相手に移ったら、価値の符号を反転する
-            s = torch.where(nd == b_dp[t], 0.999, -0.999) * (1 - b_done[t])
+            s = torch.where(nd == b_dp[t], x.gamma, -x.gamma) * (1 - b_done[t])
             last_a = b_rew[t] + s * nv - b_val[t] + 0.95 * s * last_a
             adv[t], nv, nd = last_a, b_val[t], b_dp[t]
         if beta is None:
             pfsp.record(past_name, w, k)
         return games, adv, (w / k if k else float("nan"))
 
-    def learn(adv, distill, ent, lr):
-        flat = lambda t: t.reshape(-1, *t.shape[2:])  # noqa: E731
-        obs, orc, mask, act, lrn, logp, fa = map(flat, (b_obs, b_orc, b_mask, b_act, b_learn, b_logp, adv))
-        ret = flat(adv + b_val)
-        tl = flat(b_tl) if distill else None
-        rows = torch.randperm(N * T, device=dev, generator=gen)
-        out, k = np.zeros(6), max(1, round(len(rows) / x.batch))
-        for idx in rows.chunk(k):
-            o, m, L = obs[idx], mask[idx], lrn[idx]
+    def update(loss, lr, warm, mix):
+        opt.zero_grad(); loss.backward()
+        torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+        for q in opt.param_groups:
+            q["lr"] = lr * min(1.0, warm / x.warmup)
+        if torch.isfinite(loss):
+            opt.step()
+            with torch.no_grad():
+                torch._foreach_lerp_(list(ema.parameters()), list(net.parameters()), mix)
+
+    flat = lambda t: t.reshape(-1, *t.shape[2:])  # noqa: E731
+    fit = lambda v, y: 1 - (v - y).square().mean() / (y.var() + 1e-8)  # noqa: E731  説明率
+
+    def learn_distill(adv, lr):
+        obs, orc, mask, lrn, tl, ret = *map(flat, (b_obs, b_orc, b_mask, b_learn, b_tl)), flat(adv + b_val)
+        rows, out = torch.randperm(N * T, device=dev, generator=gen), []
+        for idx in rows.chunk(max(1, round(len(rows) / x.batch))):
+            o, m, y = obs[idx], mask[idx], ret[idx]
             vo = torch.rand(len(idx), device=dev, generator=gen) < x.value_only
-            L = L & ~vo
+            L = lrn[idx] & ~vo
+            with torch.no_grad(), amp():
+                vc = critic(o, orc[idx]).float()
             with amp():
                 logits, v = net(o, m & ~vo[:, None], x.chunk)
-                vc = critic(o, orc[idx]).float()
-            y = ret[idx]
-            loss_v = (v - 0.5 * (y + vc.detach())).square().mean()
-            lp = torch.log_softmax(logits[L], 1)
-            ent_now = -(lp.exp() * lp.clamp(min=-30)).sum(1).mean()
-            if distill:
-                q = torch.log_softmax(tl[idx][L], 1)
-                kl = (q.exp() * (q.clamp(min=-30) - lp.clamp(min=-30))).sum(1).mean()
-                loss = kl + 0.5 * loss_v
-                stat = [kl, (q.argmax(1) == lp.argmax(1)).float().mean()]
-            else:
-                g = fa[idx][L]
-                g = (g - g.mean()) / (g.std() + 1e-8)
-                r = (lp.gather(1, act[idx][L][:, None]).squeeze(1) - logp[idx][L])
-                e = r.exp()
-                loss = -torch.min(e * g, e.clamp(1 - x.clip, 1 + x.clip) * g).mean() - ent * ent_now + 0.5 * loss_v
-                stat = [((e - 1) - r).mean(), ((e - 1).abs() > x.clip).float().mean()]
+            lp, q = torch.log_softmax(logits[L], 1), torch.log_softmax(tl[idx][L], 1)
+            kl = (q.exp() * (q.clamp(min=-30) - lp.clamp(min=-30))).sum(1).mean()
             c["steps"] += 1
-            c["ppo_steps"] += not distill
-            opt.zero_grad(); loss.backward()
-            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
-            for q in opt.param_groups:
-                q["lr"] = lr * min(1.0, (c["steps"] if distill else c["ppo_steps"]) / x.warmup)
-            if torch.isfinite(loss):
-                opt.step()
-                with torch.no_grad():
-                    torch._foreach_lerp_(list(ema.parameters()), list(net.parameters()), 1 - x.ema if not distill else 1.0)
-            if not distill:
-                lc = (vc - y).square().mean()
-                optc.zero_grad(); (0.5 * lc).backward()
-                torch.nn.utils.clip_grad_norm_(critic.parameters(), 1.0); optc.step()
-            var = y.var() + 1e-8
-            out += [ent_now.item(), stat[0].item(), stat[1].item(), 1 - (v - y).square().mean().item() / var.item(), 1 - (vc - y).square().mean().item() / var.item(),
-                    1 - (v - y)[vo].square().mean().item() / var.item() if vo.any() else 0.0]
-        return out / k
+            update(kl + 0.25 * (v - 0.5 * (y + vc)).square().mean(), lr, c["steps"], 1.0)
+            with torch.no_grad():
+                out.append(torch.stack([-(lp.exp() * lp.clamp(min=-30)).sum(1).mean(), kl, (q.argmax(1) == lp.argmax(1)).float().mean(), fit(v, y), fit(vc, y)]))
+        return np.array(torch.stack(out).mean(0).tolist())
+
+    def learn_ppo(adv, ent, lr):
+        """方策は |advantage| の大きい順に keep の割合だけで学ぶ（残りは勾配にほとんど効かない）。
+        価値は、かたよらないように全部の局面から引いた別の局面で、先読みと同じく合法手を渡さずに学ぶ。"""
+        obs, orc, mask, act, lrn, logp, ret = *map(flat, (b_obs, b_orc, b_mask, b_act, b_learn, b_logp)), flat(adv + b_val)
+        can, fa = lrn.nonzero().squeeze(1), flat(adv)
+        g = torch.zeros_like(fa)
+        g[can] = (fa[can] - fa[can].mean()) / (fa[can].std() + 1e-8)  # しぼる前の全体でそろえる
+        top = can[g[can].abs().topk(max(1, int(len(can) * x.keep))).indices]
+        top = top[torch.randperm(len(top), device=dev, generator=gen)]
+        rows, out = torch.randperm(N * T, device=dev, generator=gen), []
+        k = max(1, round(len(rows) / x.batch))
+        for idx, pi in zip(rows.chunk(k), top.tensor_split(k)):
+            y = ret[idx]
+            with amp():
+                vc = critic(obs[idx], orc[idx]).float()
+            nv = max(1, int(len(idx) * x.value_only))
+            both = torch.cat([pi, idx[:nv]])
+            m = mask[both]
+            m[len(pi):] = False
+            with amp():
+                logits, v = net(obs[both], m, x.chunk)
+            v, lp = v[len(pi):], torch.log_softmax(logits[:len(pi)], 1)
+            ent_now = -(lp.exp() * lp.clamp(min=-30)).sum(1).mean()
+            d = lp.gather(1, act[pi][:, None]).squeeze(1) - logp[pi]
+            e = d.exp()
+            gain = torch.min(e * g[pi], e.clamp(1 - x.clip, 1 + x.clip) * g[pi]).mean() * x.keep  # 全部で平均したときと同じ大きさにする
+            c["steps"] += 1; c["ppo_steps"] += 1
+            update(-gain - ent * ent_now + 0.25 * (v - 0.5 * (y[:nv] + vc[:nv].detach())).square().mean(), lr, c["ppo_steps"], 1 - x.ema)
+            optc.zero_grad(); (0.5 * (vc - y).square().mean()).backward()
+            torch.nn.utils.clip_grad_norm_(critic.parameters(), 1.0); optc.step()
+            with torch.no_grad():
+                out.append(torch.stack([ent_now, ((e - 1) - d).mean(), ((e - 1).abs() > x.clip).float().mean(), fit(v, y[:nv]), fit(vc, y)]))
+        return np.array(torch.stack(out).mean(0).tolist())
+
+    def timed(name, f):
+        """はじめの更新で候補を 3 回ずつ順に試し、1 回目（準備の時間が混じる）を除いた速い方に決める。学習はそのまま進む。"""
+        todo = tune.get(name)
+        if not todo:
+            return f()
+        cand, sec = min(todo, key=lambda z: len(z[1]))
+        setattr(x, name, cand)
+        t = time.time()
+        r = f()
+        if cuda:
+            torch.cuda.synchronize()
+        sec.append(time.time() - t)
+        if all(len(z[1]) >= 3 for z in todo):
+            setattr(x, name, min(todo, key=lambda z: min(z[1][1:]))[0])
+            say(f"速さを測って決めました：{ {'chunk': '一度に計算する局面', 'split': '対局の組'}[name]} = {getattr(x, name)}（" + "・".join(f"{v}: {min(z[1:]):.2f} 秒" for v, z in todo) + "）")
+            del tune[name]
+        return r
 
     def policy(n=None):
         return ckpt(n or net, count=dict(c))
@@ -373,7 +448,7 @@ def main():
             say(f"強さ{'（ならす前の重み）' if raw else ''}：{name}に {r['win']:.1%} ± {r['se']:.1%}（先攻 {r['first']:.1%}・後攻 {r['second']:.1%}、{r['eval_games']:,} 局、先読みなし）")
 
     t_log = t_save = t_eval = t_pool = time.time()
-    acc, n_acc, g_acc, s_acc, tr, tl_ = np.zeros(6), 0, 0, 0, 0.0, 0.0
+    acc, n_acc, g_acc, s_acc, tr, tl_ = np.zeros(5), 0, 0, 0, 0.0, 0.0
     upd, base_min, base_run = 0, c["minutes"], c["run_minutes"]
     if src and not st and c["samples"] >= x.distill_samples:
         evaluate(own=False)  # 始める前の強さ。あとの数字と比べる基準
@@ -388,20 +463,20 @@ def main():
                 atomic_save(policy(), x.out / "pool" / f"s{c['samples'] / 1e6:09.2f}.pt")
                 say("写しを終えて、自己対戦の PPO に移ります")
                 evaluate(); t_eval = time.time()
-                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(6), 0, 0, 0, 0.0, 0.0, time.time()
+                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(5), 0, 0, 0, 0.0, 0.0, time.time()
             if not distill and upd % 15 == 0:
                 past, past_name = opponent(pfsp.pick(files()))
             prog = c["samples"] / x.distill_samples
             beta = max(0.0, 1 - 1.5 * prog) if distill else None
             ta = time.time()
-            g, adv, vs = rollout(beta)
+            g, adv, vs = timed("split", lambda: rollout(beta))
             tb = time.time()
             if distill:
                 lr, ent = x.lr + (x.distill_lr - x.lr) * 0.5 * (1 + math.cos(math.pi * min(1, prog))), 0
             else:
                 left = max(0.0, 1 - c["run_minutes"] / x.minutes) if x.minutes else 1.0  # 残り時間の割合
                 lr, ent = x.lr_end + (x.lr - x.lr_end) * 0.5 * (1 - math.cos(math.pi * left)), x.ent_end + (x.ent - x.ent_end) * left
-            acc += learn(adv, distill, ent, lr); n_acc += 1
+            acc += timed("chunk", lambda: learn_distill(adv, lr) if distill else learn_ppo(adv, ent, lr)); n_acc += 1
             tr += tb - ta; tl_ += time.time() - tb
             upd += 1; g_acc += g; s_acc += N * T
             c["samples"] += N * T; c["games"] += g; c["ppo_samples"] += 0 if distill else N * T
@@ -411,12 +486,12 @@ def main():
             c["minutes"], c["run_minutes"] = base_min + (now - t_start) / 60, base_run + (now - t_start) / 60
             if now - t_log > 60:
                 a, dt = acc / n_acc, now - t_log
-                row = {"phase": "distill" if distill else "ppo", **c, "games_s": g_acc / dt, "samples_s": s_acc / dt, "ent": a[0], "kl": a[1], "agree_or_clip": a[2], "ev": a[3], "ev_oracle": a[4], "ev_search": a[5], "time": now}
+                row = {"phase": "distill" if distill else "ppo", **c, "games_s": g_acc / dt, "samples_s": s_acc / dt, "ent": a[0], "kl": a[1], "agree_or_clip": a[2], "ev": a[3], "ev_oracle": a[4], "time": now}
                 with open(x.out / "log.jsonl", "a") as f:
                     f.write(json.dumps(row) + "\n")
                 say(f"{'写し' if distill else 'PPO'} {c['samples'] / 1e6:.2f}M 局面・{c['games']:,} 局｜毎秒 {s_acc / dt:,.0f} 局面・{g_acc / dt:.1f} 局（対局 {tr / dt:.0%}・学習 {tl_ / dt:.0%}）｜"
-                    + (f"同じ手 {a[2]:.1%}・ずれ {a[1]:.3f}" if distill else f"KL {a[1]:.4f}・clip {a[2]:.2f}・{past_name} に {vs:.0%}") + f"｜エントロピー {a[0]:.3f}｜学習率 {lr:.1e}｜価値の説明率 {a[3]:.2f}（先読み用 {a[5]:.2f}・隠れた情報つき {a[4]:.2f}）")
-                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(6), 0, 0, 0, 0.0, 0.0, now
+                    + (f"同じ手 {a[2]:.1%}・ずれ {a[1]:.3f}" if distill else f"KL {a[1]:.4f}・clip {a[2]:.2f}・{past_name} に {vs:.0%}") + f"｜エントロピー {a[0]:.3f}｜学習率 {lr:.1e}｜価値の説明率 {a[3]:.2f}（隠れた情報つき {a[4]:.2f}）")
+                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(5), 0, 0, 0, 0.0, 0.0, now
             if now - t_save > 60 * x.save_minutes:
                 save(); t_save = time.time()
             if not distill and now - t_pool > 60 * x.pool_minutes:
@@ -426,7 +501,7 @@ def main():
                     f.unlink()
             if now - t_eval > 60 * x.eval_minutes:
                 evaluate(); t_eval = time.time()
-                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(6), 0, 0, 0, 0.0, 0.0, time.time()
+                acc, n_acc, g_acc, s_acc, tr, tl_, t_log = np.zeros(5), 0, 0, 0, 0.0, 0.0, time.time()
     save()
     say("時間になったので保存して終わります")
     evaluate()

@@ -29,9 +29,10 @@ CELLS = [
 
 **始める前に 1 回だけ**：`token16_v3.zip` を Google Drive の **`swb/`** フォルダに置いてください（解凍しなくて大丈夫です）。前回の `swb/token16/token_v2/` は、そのまま残しておいてください。
 
-**A100 GPU ランタイム**を選び、「ランタイム → すべてのセルを実行」を押します。L4 でも動きますが、同じ時間で進む局数は A100 の半分ほどです。
+**L4 GPU ランタイム**を選び、「ランタイム → すべてのセルを実行」を押します（A100 でも動きます）。
 
 - 前回の `token_v2` の続きから始めます。`token_v2` は読むだけで、書き換えません。新しい保存先は `swb/token16/token_v3/` です。
+- はじめの数分で、その GPU で一番速い計算の分け方を自動で測って決めます（「速さを測って決めました」の行）。
 - 合計 `MINUTES` 分で終わります（途中の測定も含みます）。切れても、もう一度「すべてのセルを実行」を押せば、残りの時間だけ続きます。
 - 使うモデルは `policy.pt` です。
 
@@ -48,7 +49,7 @@ AUTO_DISCONNECT = True      # 終わったらランタイムを切る
 # 1. マシンと Drive の確認
 import glob, os, shutil, subprocess, sys, zipfile
 if subprocess.run(['nvidia-smi'], capture_output=True).returncode:
-    raise SystemExit('GPU がありません。「ランタイム → ランタイムのタイプを変更」で A100 か L4 を選んでください')
+    raise SystemExit('GPU がありません。「ランタイム → ランタイムのタイプを変更」で L4 か A100 を選んでください')
 print(subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noheader'], capture_output=True, text=True).stdout, 'CPU', os.cpu_count(), 'コア')
 from google.colab import drive
 drive.mount('/content/drive')
@@ -100,7 +101,7 @@ ap.add_argument("--out", type=Path, required=True)
 x = ap.parse_args()
 x.out.mkdir(parents=True, exist_ok=True)
 ZIP, NB = "token16_v3.zip", "stage16_token_v3_colab.ipynb"
-nb = {"cells": CELLS, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "A100"}, "kernelspec": {"display_name": "Python 3", "name": "python3"},
+nb = {"cells": CELLS, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "L4"}, "kernelspec": {"display_name": "Python 3", "name": "python3"},
                                    "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 0}
 (HERE / NB).write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n")
 (x.out / NB).write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n")
