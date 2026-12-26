@@ -89,15 +89,19 @@ if AUTO_DISCONNECT:
 ]
 
 ap = argparse.ArgumentParser()
+ap.add_argument("--tag", default="", help="別の重みで作るときの名前。zip・ノートブック・保存先の名前が変わり、元のものと混ざらない")
 ap.add_argument("--assets", type=Path, required=True)
 ap.add_argument("--out", type=Path, required=True)
 x = ap.parse_args()
 x.out.mkdir(parents=True, exist_ok=True)
+ZIP, NB = f"token16{x.tag}.zip", f"stage16_token{x.tag}_colab.ipynb"
+for c in CELLS:
+    c["source"] = [l.replace("token16.zip", ZIP).replace("token_v1", f"token{x.tag}_v1") for l in c["source"]]
 nb = {"cells": CELLS, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "A100"}, "kernelspec": {"display_name": "Python 3", "name": "python3"},
                                    "language_info": {"name": "python"}}, "nbformat": 4, "nbformat_minor": 0}
-(HERE / "stage16_token_colab.ipynb").write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n")
-(x.out / "stage16_token_colab.ipynb").write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n")
-with zipfile.ZipFile(x.out / "token16.zip", "w", zipfile.ZIP_DEFLATED) as z:
+(HERE / NB).write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n")
+(x.out / NB).write_text(json.dumps(nb, ensure_ascii=False, indent=1) + "\n")
+with zipfile.ZipFile(x.out / ZIP, "w", zipfile.ZIP_DEFLATED) as z:
     for f in [*(x.assets / n for n in FILES), *(HERE / n for n in MINE), x.assets / "teacher.bin", *x.assets.glob("init.pt"), *x.assets.glob("swb_core-*.whl")]:
         z.write(f, f.name)
-print("作りました:", x.out, round((x.out / "token16.zip").stat().st_size / 1e6), "MB")
+print("作りました:", x.out, round((x.out / ZIP).stat().st_size / 1e6), "MB")
