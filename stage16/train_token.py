@@ -11,6 +11,7 @@ RUN/last.pt があれば続きから。RUN/policy.pt が使うモデル、RUN/lo
 """
 import argparse
 import contextlib
+import ctypes
 import json
 import math
 import os
@@ -20,6 +21,8 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("GOMP_SPINCOUNT", "1000")
+for k in ("ONEDNN_PRIMITIVE_CACHE_CAPACITY", "LRU_CACHE_CAPACITY"):  # CPU：形ごとに残る計算の下ごしらえを、ため込まない
+    os.environ.setdefault(k, "32")
 import numpy as np
 import torch
 
@@ -176,6 +179,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     x = ap.parse_args()
     t_start = time.time()
+    libc = ctypes.CDLL(None)
     dev = torch.device("cuda" if cuda else "cpu")
     half = torch.bfloat16 if not cuda or torch.cuda.is_bf16_supported(including_emulation=False) else None
     amp = (lambda: torch.autocast(dev.type, dtype=half)) if half else contextlib.nullcontext
@@ -368,6 +372,8 @@ def main():
             tr += tb - ta; tl_ += time.time() - tb
             upd += 1; g_acc += g; s_acc += N * T
             c["samples"] += N * T; c["games"] += g; c["ppo_samples"] += 0 if distill else N * T
+            if not cuda and upd % 10 == 0:  # 局面ごとに形が違うので、使い終わったメモリがたまり続ける。ときどき返す
+                libc.malloc_trim(0)
             now = time.time()
             c["minutes"] = base_min + (now - t_start) / 60
             if now - t_log > 60:
