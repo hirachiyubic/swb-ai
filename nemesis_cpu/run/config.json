@@ -1,0 +1,19 @@
+{
+  "envs": 512,
+  "horizon": 16,
+  "chunk": 128,
+  "batch": 1024,
+  "lr": 4e-05,
+  "lr_end": 3e-06,
+  "ent": 0.0006,
+  "ent_end": 0.0002,
+  "clip": 0.2,
+  "keep": 0.4,
+  "gamma": 1.0,
+  "warmup": 50,
+  "value_only": 0.2,
+  "round_sec": 150,
+  "goal_samples": 370000000,
+  "goal_games": 10000000,
+  "outer_lr": 1.0
+}
