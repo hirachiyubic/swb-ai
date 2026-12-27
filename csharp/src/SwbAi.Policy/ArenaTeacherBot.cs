@@ -196,13 +196,16 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         _hopeless = false;
         if (chosen.Desc.GetProperty("type").GetString() == "end_turn")
         {
-            var q = _teacher.LastValues();
+            // 続きを方策で打って比べたときは、その結果で見る。探索の評価値に合わせた広い幅は使わない（方策が選んだ終わり方を上書きしないため）
+            var rolled = _teacher.LastRollouts();
+            var q = rolled.Count > 0 ? rolled : _teacher.LastValues();
+            float margin = rolled.Count > 0 ? PassMargin : MarginFor((state.YourSeat == 0 ? state.Battle.First : state.Battle.Second).Pp);
             if (q.TryGetValue(a, out float end))
             {
                 _hopeless = end <= Hopeless;
                 // 札を出してもほぼ同じ評価なら、PP を余らせて終えずに出す（評価の誤差で何も出さないターンができるのを防ぐ）
                 var play = acts.Where(x => x.Desc.GetProperty("type").GetString() is "play" or "play_special" && q.ContainsKey(x.Action)).MaxBy(x => q[x.Action]);
-                if (!_hopeless && play is not null && q[play.Action] >= end - MarginFor((state.YourSeat == 0 ? state.Battle.First : state.Battle.Second).Pp))
+                if (!_hopeless && play is not null && q[play.Action] >= end - margin)
                 {
                     _log($"  PP を残して終える手（{end:F3}）とほぼ同じ評価なので、札を出します（{q[play.Action]:F3}）");
                     chosen = play;

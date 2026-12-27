@@ -105,6 +105,12 @@ public static partial class SwbNative
     [LibraryImport(Lib)]
     private static unsafe partial int swb_teacher_set_opp_value_fn(IntPtr t, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, float*, int> f, IntPtr ctx);
 
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_set_policy_fn(IntPtr t, delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, int, float*, float*, int> f, IntPtr ctx);
+
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_last_roll(IntPtr t, int* actions, float* values, int cap);
+
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
     private static unsafe int ValueCallback(IntPtr ctx, byte* obs, int n, float* output)
     {
@@ -279,6 +285,9 @@ public static partial class SwbNative
                     : swb_teacher_set_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_model), alpha);
                 if (r != 0)
                     throw new SwbNativeException(TakeError());
+                // 同じ重みの方策も渡す。使うかどうかは --search の roll_worlds・policy_prior で決まる（どちらもなければ使わない）
+                if (model.Fast is { } f && f.PolicyFunction != null && swb_teacher_set_policy_fn(_h, f.PolicyFunction, f.Context) != 0)
+                    throw new SwbNativeException(TakeError());
             }
         }
 
@@ -367,6 +376,18 @@ public static partial class SwbNative
             lock (Gate) n = swb_teacher_last_q(_h, a, q, ActionSize);
             var d = new Dictionary<int, float>();
             for (int i = 0; i < n; i++) d[a[i]] = q[i];
+            return d;
+        }
+
+        /// <summary>直近の Act で、続きを方策で打って比べた候補と平均の形勢（--search roll_worlds=...）。比べていなければ空。</summary>
+        public unsafe IReadOnlyDictionary<int, float> LastRollouts()
+        {
+            int* a = stackalloc int[ActionSize];
+            float* v = stackalloc float[ActionSize];
+            int n;
+            lock (Gate) n = swb_teacher_last_roll(_h, a, v, ActionSize);
+            var d = new Dictionary<int, float>();
+            for (int i = 0; i < n; i++) d[a[i]] = v[i];
             return d;
         }
 

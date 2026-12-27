@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace SwbAi.Policy;
 
-/// <summary>native/fasttoken（Transformer の価値を CPU で速く計算する C のライブラリ）の呼び出し口。複数のスレッドから同時に呼べる。</summary>
+/// <summary>native/fasttoken（Transformer の価値と方策を CPU で速く計算する C のライブラリ）の呼び出し口。複数のスレッドから同時に呼べる。</summary>
 internal sealed unsafe class FastToken : IDisposable
 {
     private static readonly Lazy<IntPtr> Lib = new(() =>
@@ -17,6 +17,8 @@ internal sealed unsafe class FastToken : IDisposable
 
     /// <summary>swb_teacher_set_value_fn にそのまま渡せる関数と、その第 1 引数。</summary>
     public delegate* unmanaged[Cdecl]<IntPtr, byte*, int, float*, int> Function { get; }
+    /// <summary>swb_teacher_set_policy_fn に渡せる関数。古い libfasttoken.so なら null。方策の重みのないファイルでは、呼ぶと失敗を返す。</summary>
+    public delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, int, float*, float*, int> PolicyFunction { get; }
     public IntPtr Context { get; private set; }
 
     private FastToken(string path)
@@ -24,6 +26,8 @@ internal sealed unsafe class FastToken : IDisposable
         var lib = Lib.Value;
         var load = (delegate* unmanaged[Cdecl]<byte*, int, IntPtr>)NativeLibrary.GetExport(lib, "ft_load");
         Function = (delegate* unmanaged[Cdecl]<IntPtr, byte*, int, float*, int>)NativeLibrary.GetExport(lib, "ft_value");
+        if (NativeLibrary.TryGetExport(lib, "ft_policy", out var policy))
+            PolicyFunction = (delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, int, float*, float*, int>)policy;
         _free = (delegate* unmanaged[Cdecl]<IntPtr, void>)NativeLibrary.GetExport(lib, "ft_free");
         var name = Marshal.StringToCoTaskMemUTF8(path);
         // 分担は探索の側（--search threads=4）で行うので、1 回の採点は 1 スレッドで計算する
