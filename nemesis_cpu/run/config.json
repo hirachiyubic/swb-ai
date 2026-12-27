@@ -13,7 +13,7 @@
   "warmup": 50,
   "value_only": 0.2,
   "round_sec": 150,
-  "goal_samples": 370000000,
-  "goal_games": 10000000,
+  "goal_samples": 940000000,
+  "goal_games": 10500000,
   "outer_lr": 1.0
 }

@@ -97,6 +97,12 @@ total_samples = g_head.get("samples", 0)
 total_ppo_steps = g_head.get("ppo_steps", 0)
 log(f"モデル {g_no} 番から開始（通算 {total_samples / 1e6:.2f}M 局面・{total_games:,} 局・{n_params:,} パラメータ）")
 
+# 定期評価（30〜40分ごと）
+import subprocess
+eval_proc = None
+eval_interval = 1800  # 30 分
+last_eval = 0  # 最初のモデルは即座に評価
+
 # [修正2] cpu30m と同じ方式：差分を対局数で重みづけして足し込む。ベース番号は見ない
 got = {}   # (worker, seq) → (games, samples)
 acc = torch.zeros(n_params)
@@ -128,11 +134,10 @@ def scan():
             if s > used.get(d.name, 0) and (d.name, s) not in got:
                 r = read_bin(f)
                 if r and torch.isfinite(r[1]).all() and len(r[1]) == n_params:
-                    k = r[0].get("games", 1)
-                    samp = r[0].get("samples", k * 8)
-                    acc.add_(r[1], alpha=k)
-                    sq += k * float(r[1].square().sum())
-                    got[d.name, s] = (k, samp)
+                    samp = r[0].get("samples", 1)
+                    acc.add_(r[1], alpha=samp)
+                    sq += samp * float(r[1].square().sum())
+                    got[d.name, s] = (samp, r[0].get("games", 0))
 
 
 while not g_head.get("done"):
@@ -148,6 +153,15 @@ while not g_head.get("done"):
                       {k: v.clone() for k, v in critic.state_dict().items()})
         break
 
+    # 評価結果を拾う
+    if eval_proc is not None:
+        ret = eval_proc.poll()
+        if ret is not None:
+            out = eval_proc.stdout.read().strip()
+            if out:
+                log(f"評価結果: {out}")
+            eval_proc = None
+
     scan()
     now = time.time()
     # cpu30m と同じ条件：最近の台がそろうか、前の回から round_sec × 1.5 たったらまとめる
@@ -158,7 +172,7 @@ while not g_head.get("done"):
         time.sleep(3)
         continue
 
-    total_k = sum(g for g, _ in got.values())
+    total_k = sum(samp for samp, _ in got.values())
     step = acc / total_k
     G = G + step * C.get("outer_lr", 1.0)
     agree = float(step.square().sum()) / max(1e-12, sq / total_k)
@@ -166,8 +180,8 @@ while not g_head.get("done"):
     for (w, s) in got:
         used[w] = max(used.get(w, 0), s)
     seen = {**g_head.get("seen", {}), **{w: now for w in ready}}
-    added_games = total_k
-    added_samples = sum(samp for _, samp in got.values())
+    added_samples = total_k
+    added_games = sum(g for _, g in got.values())
     total_games += added_games
     total_samples += added_samples
     total_ppo_steps += max(1, added_samples // C.get("batch", 1024))
@@ -191,6 +205,22 @@ while not g_head.get("done"):
     last, got, sq = now, {}, 0.0
     acc.zero_()
 
+    # 定期評価を起動
+    if eval_proc is not None:
+        ret = eval_proc.poll()
+        if ret is not None:
+            eval_proc = None
+    if eval_proc is None and now - last_eval > eval_interval:
+        gpath = gdir / f"g{g_no:05d}.pt"
+        cmd = [sys.executable, "-u", "-I", "-B", str(HERE / "eval_model.py"),
+               "--model", str(gpath), "--rival", str(HERE / "rival.pt"),
+               "--focus", str(HERE / "focus_nemesis.json"),
+               "--games", "2000", "--threads", "2",
+               "--out", str(x.root / "eval.jsonl")]
+        eval_proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        last_eval = now
+        log(f"評価を開始しました（モデル {g_no} 番・2000局）")
+
     # 過去のモデルを保存（20 回ごと）
     if g_no % 20 == 0:
         pool = x.root / "pool"
@@ -213,5 +243,12 @@ while not g_head.get("done"):
     if g_head.get("done"):
         log(f"目標の {C.get('goal_samples', 0) / 1e6:.0f}M 局面に達したので終わります")
         break
+
+# 評価の結果を表示
+if eval_proc is not None:
+    eval_proc.wait(timeout=600)
+    out = eval_proc.stdout.read().strip()
+    if out:
+        log(f"評価結果: {out}")
 
 log(f"{'終わり' if g_head.get('done') else '時間で抜けました'} 通算 {total_samples / 1e6:.2f}M 局面・{total_games:,} 局")
