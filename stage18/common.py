@@ -1,0 +1,93 @@
+"""作業役・まとめ役・測定で共通の部品。
+
+重みは、TokenNet のパラメータと、隠れた情報を見る価値ネット（critic）のパラメータを、この順に 1 本につないだベクトルで受け渡す。
+"""
+import json
+import os
+import random
+import sys
+from pathlib import Path
+
+for k in ("ONEDNN_PRIMITIVE_CACHE_CAPACITY", "LRU_CACHE_CAPACITY"):
+    os.environ.setdefault(k, "32")
+os.environ.setdefault("GOMP_SPINCOUNT", "1000")
+import torch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import swb_core as sc  # noqa: E402
+import fasttrunk  # noqa: E402
+from fastpolicy import FastPolicy  # noqa: E402
+from tokennet import TokenNet, load  # noqa: E402
+from train_token import Critic, Fc, critic_of, duel, make_decks  # noqa: E402,F401
+
+CPU = torch.device("cpu")
+SCALE = 256.0  # 差分は小さいので、fp16 で送るときに桁が落ちないように大きくしておく
+
+
+def load_bundle():
+    sc.load_bundle(str(HERE / "bundle.json"))
+
+
+def features():
+    return torch.load(HERE / "space.pt", weights_only=False)["features"]
+
+
+def pack(*mods):
+    return torch.cat([p.detach().flatten() for m in mods for p in m.parameters()]).float()
+
+
+@torch.no_grad()
+def unpack(vec, *mods):
+    at = 0
+    for m in mods:
+        for p in m.parameters():
+            p.copy_(vec[at:at + p.numel()].view_as(p))
+            at += p.numel()
+
+
+def size(*mods):
+    return sum(p.numel() for m in mods for p in m.parameters())
+
+
+class Actor:
+    """手の点数と形勢判断（微分なし）。AMX のある CPU では使い回しつきの fasttoken、なければ trunk.c（そのほうが速い）。"""
+
+    def __init__(self, net, threads):
+        self.net = net
+        self.trunk = fasttrunk.FastNet(net)
+        self.fast = FastPolicy(net, threads) if fasttrunk.LIB.tr_amx() else None
+
+    def reload(self):
+        if self.fast:
+            self.fast.reload(self.net)
+
+    @torch.no_grad()
+    def __call__(self, obs, mask):
+        return self.fast(obs, mask) if self.fast else self.trunk(obs, mask)
+
+
+def net_of(path):
+    """policy.pt の形のファイルから TokenNet を作る。"""
+    return load(torch.load(path, map_location="cpu", weights_only=False)).eval()
+
+
+def focus_of(name):
+    return json.loads((HERE / name).read_text())
+
+
+def selfcheck(net, obs, mask):
+    """この機械で、C の計算が PyTorch と同じ答え・同じ勾配になるかを確かめる。→ (合格か, 数字)"""
+    def run(f):
+        net.zero_grad()
+        lg, v = f(obs, mask)
+        (torch.log_softmax(lg, 1).masked_fill(~mask, 0).sum(1).mean() + (v * torch.arange(len(v)).float().cos()).mean()).backward()
+        g = torch.cat([p.grad.flatten() for p in net.parameters() if p.grad is not None]).clone()
+        net.zero_grad()
+        return lg.detach(), v.detach(), g
+    a, b = run(net), run(fasttrunk.FastNet(net))
+    c = Actor(net, torch.get_num_threads())(obs, mask)
+    p = torch.log_softmax(a[0], 1).exp()
+    r = {"policy": max(float((p - torch.log_softmax(x, 1).exp()).abs().max()) for x in (b[0], c[0])), "value": max(float((a[1] - x).abs().max()) for x in (b[1], c[1])),
+         "grad": float((a[2] - b[2]).norm() / a[2].norm())}
+    return r["policy"] < 0.05 and r["value"] < 0.03 and r["grad"] < 0.1, {k: round(v, 5) for k, v in r.items()}
