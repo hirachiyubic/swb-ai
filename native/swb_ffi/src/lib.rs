@@ -24,6 +24,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod compact;
+pub mod rollout;
+use rollout::{Policy, PolicyFn, RolloutCfg};
 pub use compact::{analyze_compact, CompactStats, Deeper, HandCfg, RaceCfg};
 mod aggro;
 pub use aggro::AggroCfg;
@@ -435,6 +437,11 @@ pub struct TeacherHandle {
     step_alpha: f32,
     /// マリガンを価値で選ぶときの世界の数。0 なら表かコスト基準。
     mull_worlds: usize,
+    /// 方策（手の選び方）と、その組み込み方（rollout.rs）。
+    policy: Option<Policy>,
+    roll: RolloutCfg,
+    /// 直近の手で、続きを打って比べた候補と平均の形勢。
+    last_roll: Vec<(u16, f32)>,
     /// 探索の前に行うリーサル計算（lethal.rs）。nodes が 0 なら行わない。
     lethal: LethalCfg,
     lethal_stats: LethalStats,
@@ -507,6 +514,9 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             hand: HandCfg::default(),
             step_alpha: 0.0,
             mull_worlds: 0,
+            policy: None,
+            roll: RolloutCfg::default(),
+            last_roll: vec![],
             lethal: LethalCfg::default(),
             lethal_stats: LethalStats::default(),
             aggro: AggroCfg::default(),
@@ -613,6 +623,21 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
                 t.lines.invalidate();
                 return Ok(0);
             }
+            "roll_worlds" | "roll_depth" | "roll_q" | "roll_p" | "roll_mix" | "policy_prior" => {
+                if value < 0.0 || (name == "roll_mix" && value > 1.0) || (name == "roll_depth" && value < 1.0) {
+                    return Err(format!("{name} is out of range"));
+                }
+                match name {
+                    "roll_worlds" => t.roll.worlds = value as usize,
+                    "roll_depth" => t.roll.depth = value as i64,
+                    "roll_q" => t.roll.top_q = value as usize,
+                    "roll_p" => t.roll.top_p = value as usize,
+                    "roll_mix" => t.roll.mix = value,
+                    _ => t.roll.prior = value,
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
             "peek_hand" | "idle_pp" | "idle_tries" | "step_alpha" | "mull_worlds" => {
                 if value < 0.0 || (name == "step_alpha" && value > 1.0) || (name == "idle_tries" && value < 1.0) {
                     return Err(format!("{name} is out of range"));
@@ -715,6 +740,56 @@ pub unsafe extern "C" fn swb_teacher_set_value_fn(t: *mut TeacherHandle, f: Opti
         t.lines.invalidate();
         Ok(0)
     })
+}
+
+/// 方策（形勢と手の点数を返すコールバック）を設定する。使い方は `roll_*` と `policy_prior` で決める。f を NULL にすると外す。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_policy_fn(t: *mut TeacherHandle, f: Option<PolicyFn>, ctx: *mut std::ffi::c_void) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        t.policy = f.map(|f| Policy { f, ctx: ctx as usize });
+        t.lines.invalidate();
+        Ok(0)
+    })
+}
+
+/// 探索の評価値 `q` と方策から手を選び直す。設定がなければ None。
+fn with_policy(t: &mut TeacherHandle, env: &mut Env, q: &[(u16, f32)], seed: u64) -> Result<Option<u16>, String> {
+    let Some(p) = t.policy else { return Ok(None) };
+    if (t.roll.worlds == 0 && t.roll.prior <= 0.0) || q.len() < 2 {
+        return Ok(None);
+    }
+    let lp = p.log_probs(env)?;
+    // 同じ札の重複の手には点数が付かない（-1e9）。加点は下限で切る
+    let bonus = |a: u16| t.roll.prior * lp[a as usize].max(-10.0);
+    let pick = |v: &[(u16, f32)]| v.iter().copied().fold(None, |m: Option<(u16, f32)>, x| if m.is_some_and(|b| b.1 >= x.1) { m } else { Some(x) }).map(|b| b.0);
+    let scored: Vec<(u16, f32)> = q.iter().map(|&(a, v)| (a, v + bonus(a))).collect();
+    if t.roll.worlds == 0 {
+        return Ok(pick(&scored));
+    }
+    let mut by_q = scored.clone();
+    by_q.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut cands: Vec<u16> = by_q.iter().take(t.roll.top_q).map(|x| x.0).collect();
+    for a in rollout::best_actions(&lp, t.roll.top_p) {
+        // 探索が外した手（前と同じ局面に戻る手など）は候補にしない
+        if !cands.contains(&a) && q.iter().any(|x| x.0 == a) {
+            cands.push(a);
+        }
+    }
+    if cands.len() < 2 {
+        return Ok(cands.first().copied());
+    }
+    let v = rollout::rollout(&p, env, &t.belief, &t.hand, &cands, t.roll.worlds, t.roll.depth, seed, t.cfg.threads)?;
+    t.last_roll = cands.iter().copied().zip(v).collect();
+    let mixed: Vec<(u16, f32)> = t
+        .last_roll
+        .iter()
+        .map(|&(a, v)| {
+            let s = q.iter().find(|x| x.0 == a).map_or(v, |x| x.1);
+            (a, (1.0 - t.roll.mix) * v + t.roll.mix * s + bonus(a))
+        })
+        .collect();
+    Ok(pick(&mixed))
 }
 
 /// マリガンで残す札を決める。ids[i] を counts[i] 枚まで残し、ほかは全部戻す。n が 0 なら従来のコスト基準（3 以下を残す）。成功で 0。
@@ -966,6 +1041,7 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         let t = t.as_mut().ok_or("null teacher")?;
         let env = env.as_mut().ok_or("null env")?;
         t.last_q.clear();
+        t.last_roll.clear();
         // 探索せずに手を返すときに、前の手の記録が残らないようにする
         t.last = CompactStats::default();
         if t.cfg.reuse_lines {
@@ -1033,7 +1109,13 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         t.calls = t.calls.wrapping_add(1);
         t.last_q = out.q.clone();
         // 倒し切れる手順があるときは加点で手を変えない
-        let action = if out.all_lethal { out.action } else { with_prior(&out.q, &t.prior).unwrap_or(out.action) };
+        let action = if out.all_lethal {
+            out.action
+        } else if let Some(a) = with_policy(t, env, &out.q, seed ^ 0x5011)? {
+            a
+        } else {
+            with_prior(&out.q, &t.prior).unwrap_or(out.action)
+        };
         if t.cfg.reuse_lines {
             let line: &[u16] = if out.all_lethal { &out.line } else { &[] };
             t.lines.store(env, line, action);
@@ -1190,5 +1272,22 @@ pub unsafe extern "C" fn swb_envs_obs(envs: *const *mut Env, n: i32, obs: *mut u
             }
         }
         Ok(0)
+    })
+}
+
+/// 直近の `swb_teacher_act` で、続きを方策で打って比べた候補と平均の形勢を書く。書いた個数を返す（比べていなければ 0）。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_last_roll(t: *mut TeacherHandle, actions: *mut i32, values: *mut f32, cap: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_ref().ok_or("null teacher")?;
+        if actions.is_null() || values.is_null() || cap < 0 {
+            return Err("bad buffer".into());
+        }
+        let n = t.last_roll.len().min(cap as usize);
+        for (i, &(a, v)) in t.last_roll.iter().take(n).enumerate() {
+            *actions.add(i) = i32::from(a);
+            *values.add(i) = v;
+        }
+        Ok(n as i32)
     })
 }
