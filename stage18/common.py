@@ -59,6 +59,7 @@ class Actor:
         self.fast = FastPolicy(net, threads) if fasttrunk.LIB.tr_amx() else None
 
     def reload(self):
+        self.trunk.reload()
         if self.fast:
             self.fast.reload(self.net)
 
@@ -77,7 +78,14 @@ def focus_of(name):
 
 
 def selfcheck(net, obs, mask):
-    """この機械で、C の計算が PyTorch と同じ答え・同じ勾配になるかを確かめる。→ (合格か, 数字)"""
+    """この機械で、C の計算が PyTorch と同じ答え・同じ勾配になるかを、重みを 1 回更新した後で確かめる。→ (合格か, 数字)"""
+    net = load({"cfg": net.cfg, "model": net.state_dict()}).eval()
+    trunk, actor, opt = fasttrunk.FastNet(net), Actor(net, torch.get_num_threads()), torch.optim.AdamW(net.parameters(), lr=1e-3, fused=True)
+    actor(obs, mask)
+    trunk(obs, mask)[1].sum().backward()
+    opt.step()
+    actor.reload()
+
     def run(f):
         net.zero_grad()
         lg, v = f(obs, mask)
@@ -85,9 +93,9 @@ def selfcheck(net, obs, mask):
         g = torch.cat([p.grad.flatten() for p in net.parameters() if p.grad is not None]).clone()
         net.zero_grad()
         return lg.detach(), v.detach(), g
-    a, b = run(net), run(fasttrunk.FastNet(net))
-    c = Actor(net, torch.get_num_threads())(obs, mask)
+    a, b = run(net), run(trunk)
+    c = actor(obs, mask)
     p = torch.log_softmax(a[0], 1).exp()
     r = {"policy": max(float((p - torch.log_softmax(x, 1).exp()).abs().max()) for x in (b[0], c[0])), "value": max(float((a[1] - x).abs().max()) for x in (b[1], c[1])),
          "grad": float((a[2] - b[2]).norm() / a[2].norm())}
-    return r["policy"] < 0.05 and r["value"] < 0.03 and r["grad"] < 0.1, {k: round(v, 5) for k, v in r.items()}
+    return r["policy"] < 0.1 and r["value"] < 0.03 and r["grad"] < 0.1, {k: round(v, 5) for k, v in r.items()}

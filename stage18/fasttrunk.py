@@ -3,7 +3,8 @@
     fast = FastNet(net)            # net は TokenNet。重みは共有する
     logits, value = fast(obs, mask)   # TokenNet.forward と同じ答え。そのまま backward() できる
 
-本体（3 層）だけを C で計算し、トークン作りと最後の頭は PyTorch のまま。重みを変えたら次の呼び出しで読み直す。
+本体（3 層）だけを C で計算し、トークン作りと最後の頭は PyTorch のまま。学習（微分あり）では毎回、重みを読み直す。
+微分なしで使うときは、重みを変えたら reload() を呼ぶ。
 """
 import ctypes as C
 import math
@@ -19,6 +20,7 @@ from tokennet import A, NEG
 LIB = C.CDLL(str(Path(__file__).resolve().parent / os.environ.get("TRUNK_LIB", "libtrunk.so")))
 LIB.tr_new.restype, LIB.tr_new.argtypes = C.c_void_p, [C.c_int]
 LIB.tr_nparam.restype, LIB.tr_nparam.argtypes = C.c_long, [C.c_void_p]
+LIB.tr_free.argtypes = [C.c_void_p]
 LIB.tr_weights.argtypes = [C.c_void_p, C.c_void_p, C.c_int]
 LIB.tr_forward.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p, C.c_int, C.c_int]
 LIB.tr_backward.argtypes = [C.c_void_p, C.c_void_p, C.c_void_p]
@@ -55,15 +57,24 @@ class FastNet:
         self.shapes, self.sizes = [p.shape for p in self.params], [p.numel() for p in self.params]
         self.np = LIB.tr_nparam(self.t)
         assert self.np == sum(self.sizes)
-        self.seen = None
+        self.stale = True
+
+    def __del__(self):
+        if self.t:
+            LIB.tr_free(self.t)
+            self.t = None
+
+    def reload(self):
+        """微分なしで使う前に、重みを変えたことを知らせる。"""
+        self.stale = True
 
     def call(self, x, start, back):
         """x[M,256] をその場で本体に通す。"""
-        now = tuple(p._version for p in self.params) + tuple(p.data_ptr() for p in self.params), back
-        if self.seen is None or self.seen[0] != now[0] or (back and not self.seen[1]):
+        # 学習のときは毎回読み直す（数ミリ秒）。まとめ版の AdamW は _version を変えないので、変わったかどうかは見分けられない
+        if back or self.stale:
             ptr = (C.c_void_p * len(self.params))(*[p.data_ptr() for p in self.params])
             LIB.tr_weights(self.t, ptr, int(back))
-            self.seen = now
+            self.stale = False
         if LIB.tr_forward(self.t, x.data_ptr(), start.ctypes.data, len(start) - 1, int(back)):
             raise RuntimeError("トークンの数が多すぎます")
 

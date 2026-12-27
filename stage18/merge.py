@@ -25,7 +25,7 @@ used, seen, samples, games = dict(head["used"]), dict(head["seen"]), head["sampl
 f = x.root / "ema.bin"
 ema = r[1] if (r := read_bin(f)) else G[:n_net].clone()
 t0, last = time.time(), head["time"]
-got, acc, sq = {}, torch.zeros(n_all), 0.0  # 差分は読んだ順に足し込む（台数分を同時に持たない）
+got, old, acc, sq = {}, set(), torch.zeros(n_all), 0.0  # 差分は読んだ順に足し込む（台数分を同時に持たない）
 print(f"モデル {no} 番・通算 {samples / 1e6:.2f}M 局面から", flush=True)
 
 
@@ -33,7 +33,10 @@ def scan():
     global sq
     for d in sorted((x.root / "work").glob("w*")):
         for s, f in sorted(numbered(d, "d").items()):
-            if s > used.get(d.name, 0) and (d.name, s) not in got and (r := read_bin(f)) and len(r[1]) == n_all and torch.isfinite(r[1]).all():
+            if s > used.get(d.name, 0) and (d.name, s) not in got and (d.name, s) not in old and (r := read_bin(f)) and len(r[1]) == n_all and torch.isfinite(r[1]).all():
+                if r[0].get("ver") != C["ver"]:  # 前の版のプログラムが出した差分は使わない
+                    old.add((d.name, s))
+                    continue
                 k = r[0]["samples"]
                 acc.add_(r[1], alpha=k / SCALE)
                 sq += k * float((r[1][:n_net] / SCALE).square().sum())

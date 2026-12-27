@@ -273,7 +273,7 @@ while True:
         if torch.isfinite(now).all():
             seq += 1
             snap, snap_seq = now, seq
-            in_back(write_bin, MINE / f"d{seq:06d}.bin", (now - base) * SCALE, True, worker=NAME, seq=seq, base=g_no, games=out_g, samples=out_n)
+            in_back(write_bin, MINE / f"d{seq:06d}.bin", (now - base) * SCALE, True, worker=NAME, seq=seq, base=g_no, ver=C["ver"], games=out_g, samples=out_n)
         else:
             log("重みが壊れたので、まとめたモデルからやり直します")
             unpack(base, net, critic); me.reload(); opt, optc = optimizers(); steps = 0

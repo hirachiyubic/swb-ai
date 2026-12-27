@@ -316,6 +316,16 @@ tr_t *tr_new(int nl) {
     t->np = 2 * D; for (int l = 0; l < nl; l++) for (int i = 0; i < NP; i++) t->np += SZ[i];
     return t;
 }
+void tr_free(tr_t *t) {
+    for (int l = 0; l < t->nl; l++) {
+        keep_t *k = t->k + l;
+        for (int i = 0; i < 4; i++) { free(t->pf[l * 4 + i]); free(t->pb[l * 4 + i]); }
+        free(k->xh); free(k->r); free(k->qkv); free(k->y); free(k->xh2); free(k->r2); free(k->u);
+        if (t->pp) free(t->pp[l]);
+    }
+    for (int i = 0; i < t->nthr; i++) free(t->g[i]);
+    free(t->pf); free(t->pb); free(t->k); free(t->pp); free(t->g); free(t->w); free(t->xf); free(t->rf); free(t->cut); free(t->po); free(t);
+}
 long tr_nparam(const tr_t *t) { return t->np; }
 
 typedef struct { float *a, *c, *h; void *A, *B; float *T; int cap; } wk_t;   // スレッドごとの作業場所

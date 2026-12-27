@@ -14,7 +14,7 @@ x = ap.parse_args()
 from common import *  # noqa: E402,F403
 from share import write_bin, write_json  # noqa: E402
 
-C = {"focus": "focus_nightmare6.json", "foes": ["v4.pt", "v3.pt", "fc50M.bin"],
+C = {"ver": 1, "focus": "focus_nightmare6.json", "foes": ["v4.pt", "v3.pt", "fc50M.bin"],
      "envs": 512, "horizon": 16, "batch": 2048, "preroll": 60, "past_frac": 0.2, "past_updates": 10, "second_frac": 0.6,
      "lr": 4e-5, "lr_end": 3e-6, "critic_lr": 1e-4, "warmup": 30, "ent": 1e-3, "ent_end": 3e-4, "clip": 0.2, "keep": 0.4, "value_only": 0.2, "gamma": 1.0,
      "critic_samples": 5e6, "goal_samples": 1.5e8, "round_sec": 90, "ema_samples": 1e7, "pool_samples": 1e7, "step_samples": 1e7}
