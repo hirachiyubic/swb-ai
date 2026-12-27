@@ -114,7 +114,9 @@ def draw(lg, gen):
     return (lg - torch.log(-torch.log(u))).argmax(1)
 
 
-def make_decks(rng, kinds=None, file="decks15.json"):
+def make_decks(rng, kinds=None, file="decks15.json", focus=None):
+    """デッキの配り方。focus（focus_nightmare.json の中身）を渡すと、自分の席はいつもその 40 枚になり、
+    相手の席は、半分がランクマで実際に当たったデッキ（当たった回数の割合）、半分がクラス均等の一覧になる。"""
     rows = json.loads((S15 / file).read_text())["decks"]
     if kinds:
         rows = [d for d in rows if d.get("kind") in kinds]
@@ -123,6 +125,12 @@ def make_decks(rng, kinds=None, file="decks15.json"):
     d = Decks(tmp, "", "uniform", 200.0, rng, tmp)
     d.weights = d.my_weights
     tmp.unlink()
+    if focus:
+        seen = [((o["card_ids"], o["class_id"], "ranked", CLASSES[o["class_id"] - 1], 0), o["seen"]) for o in focus["opponents"]]
+        k = sum(n for _, n in seen)
+        d.weights = [0.5 * w for w in d.weights] + [0.5 * n / k for _, n in seen]
+        d.pool = d.pool + [o for o, _ in seen]
+        d.my_pool, d._me = [], (focus["card_ids"], focus["class_id"], "focus", CLASSES[focus["class_id"] - 1], 0)
     return d
 
 
@@ -131,14 +139,15 @@ def extra_pp(ar, lo, hi):
     Arena.extra_pp_rule(SimpleNamespace(n=hi - lo, obs=ar.obs[lo * OBS:hi * OBS], mask=ar.mask[lo * A:hi * A], env=SimpleNamespace(game=lambda i: ar.env.game(lo + i))))
 
 
-def duel(a, b, dev, games=2000, seed=4242, threads=os.cpu_count()):
-    """a の勝率（Greedy、先読みなし、上位デッキをクラス均等）。同じ種で a と b を入れ替えて半分ずつ打つ。始めた順に games 局を最後まで数える。"""
-    res, late = [], []
-    for me, op in ((a, b), (b, a)):
-        rng, half = random.Random(seed), games // 2
+def duel(a, b, dev, games=2000, seed=4242, threads=os.cpu_count(), focus=None):
+    """a の勝率（Greedy、先読みなし、上位デッキをクラス均等）。同じ種で a と b を入れ替えて半分ずつ打つ。始めた順に games 局を最後まで数える。
+    focus を渡すと、a がいつもその 40 枚を持ち、b がランクマの相手のデッキを持つ（入れ替えない）。相手のクラス別の勝率も返す。"""
+    res, late, cls = [], [], []
+    for me, op in ((a, b),) if focus else ((a, b), (b, a)):
+        rng, half = random.Random(seed), games if focus else games // 2
         n = min(1024, half)
-        ar = Arena(n, threads, make_decks(rng, ["ranked"]), 0.0, seed, rng)
-        order, started, r, l = np.arange(n), n, np.full(half, np.nan), np.zeros(half, bool)
+        ar = Arena(n, threads, make_decks(rng, ["ranked"], focus=focus), 0.0, seed, rng)
+        order, started, r, l, k = np.arange(n), n, np.full(half, np.nan), np.zeros(half, bool), np.zeros(half, int)
         while np.isnan(r).any():
             o, m = ar.views()
             o, m = torch.from_numpy(o).to(dev), torch.from_numpy(m).to(dev).bool()
@@ -153,12 +162,16 @@ def duel(a, b, dev, games=2000, seed=4242, threads=os.cpu_count()):
             for i in di:
                 if order[i] < half:
                     w = 0.5 if ar.rew[i] == 0 else float((ar.rew[i] > 0) == (dp[i] == ar.my_seat[i]))
-                    r[order[i]], l[order[i]] = w, ar.second[i]
+                    r[order[i]], l[order[i]], k[order[i]] = w, ar.second[i], ar.opp_class[i]
                 order[i], started = started, started + 1
             ar.redeal(di)
-        res.append(r); late.append(l)
-    r = np.concatenate([res[0], 1 - res[1]]); l = np.concatenate([late[0], ~late[1]])
-    return {"win": float(r.mean()), "se": float(r.std() / len(r) ** 0.5), "first": float(r[~l].mean()), "second": float(r[l].mean()), "eval_games": len(r)}
+        res.append(r); late.append(l); cls.append(k)
+    if focus:
+        r, l = res[0], late[0]
+        by = {"by_class": {CLASSES[c - 1]: [round(float(r[cls[0] == c].mean()), 4), int((cls[0] == c).sum())] for c in sorted(set(cls[0].tolist()))}}
+    else:
+        r, l, by = np.concatenate([res[0], 1 - res[1]]), np.concatenate([late[0], ~late[1]]), {}
+    return {**by, "win": float(r.mean()), "se": float(r.std() / len(r) ** 0.5), "first": float(r[~l].mean()), "second": float(r[l].mean()), "eval_games": len(r)}
 
 
 def main():
@@ -166,7 +179,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--teacher", type=Path, default=HERE / "teacher.bin", help="写す元（段階15 の受け渡し .bin）")
-    ap.add_argument("--start", type=Path, help="Transformer の policy.pt か、学習の状態を丸ごと持つ last.pt から始める（写しの途中でも、PPO でも）")
+    ap.add_argument("--start", type=Path, nargs="*", default=[], help="Transformer の policy.pt か、学習の状態を丸ごと持つ last.pt から始める（写しの途中でも、PPO でも）。--focus のとき 2 つ以上渡すと、その 40 枚で一番強いものを選ぶ")
+    ap.add_argument("--focus", type=Path, help="自分の席を 40 枚に固定して鍛える（focus_nightmare.json）")
+    ap.add_argument("--rival", type=Path, help="--focus の強さの測定で、相手のデッキを打たせるモデル（policy.pt）。学習の間は変えない")
     ap.add_argument("--foes", type=Path, nargs="*", default=[], help="対戦相手と強さの測定に足す全結合モデル（.bin）")
     ap.add_argument("--minutes", type=float, default=0, help="この学習の合計時間。切れて続きから始めても、合計で数える")
     ap.add_argument("--distill-samples", type=float, default=60e6, help="写しに使う局面の数")
@@ -213,7 +228,22 @@ def main():
     teacher = Fc(x.teacher, dev, critic=True)
     last = x.out / "last.pt"
     st = torch.load(last, map_location="cpu", weights_only=False) if last.exists() else None
-    first = torch.load(x.start, map_location="cpu", weights_only=False) if x.start and not st else None
+    focus = json.loads(x.focus.read_text()) if x.focus else None
+    rival = Tok(load(torch.load(x.rival, map_location="cpu", weights_only=False)).to(dev).eval(), dev, amp, x.chunk) if x.rival else None
+    first = None
+    if x.start and not st:
+        best = -1.0
+        for f in x.start:
+            z = torch.load(f, map_location="cpu", weights_only=False)
+            if len(x.start) == 1:
+                first = z
+                break
+            r = duel(Tok(load(z.get("ema", z["net"]) if "net" in z else z).to(dev).eval(), dev, amp, x.chunk), rival, dev, x.eval_games, focus=focus)
+            say(f"始める元の候補 {f.parent.name}/{f.name}：{r['win']:.1%} ± {r['se']:.1%}（先攻 {r['first']:.1%}・後攻 {r['second']:.1%}、{r['eval_games']:,} 局）")
+            if r["win"] > best:
+                best, first, name = r["win"], z, f"{f.parent.name}/{f.name}"
+        if len(x.start) > 1:
+            say(f"{name} から始めます")
     full = st or (first if first and "net" in first else None)  # 学習の状態ごと持っているもの（policy.pt だけなら None）
     src = st["net"] if st else full.get("ema", full["net"]) if full else first  # 新しい学習は、ならした平均の重み（使うモデル）から始める
     torch.manual_seed(x.seed)
@@ -243,7 +273,7 @@ def main():
     rng, gen = random.Random(seed), torch.Generator(device=dev).manual_seed(seed)
     pfsp, me = Pfsp(1.0, rng, pf), Tok(net, dev, amp, x.chunk)
     N, T = x.envs, x.horizon
-    ar = Arena(N, os.cpu_count(), make_decks(rng), x.past_frac, seed, rng, 0.6)
+    ar = Arena(N, os.cpu_count(), make_decks(rng, focus=focus), x.past_frac, seed, rng, 0.6)
     extra_pp(ar, 0, N)
     past_slot, seat = torch.from_numpy(ar.past).to(dev), torch.from_numpy(ar.my_seat)
     say(f"{torch.cuda.get_device_name() if cuda else 'CPU'}｜Transformer {net.cfg['layers']} 層・幅 {net.cfg['d']}（{sum(p.numel() for p in net.parameters()) / 1e6:.2f}M）｜同時対戦 {N:,} × {T} 手"
@@ -440,6 +470,17 @@ def main():
     def evaluate(raw=False, own=True):
         who = Tok(net if raw else ema, dev, amp, x.chunk)
         net.eval()
+        if focus:
+            base = x.out / "base.json"
+            r = duel(who, rival, dev, x.eval_games, focus=focus)
+            if not base.exists():
+                base.write_text(json.dumps(r, ensure_ascii=False))
+            gap = r["win"] - json.loads(base.read_text())["win"]
+            with open(x.out / "eval.jsonl", "a") as f:
+                f.write(json.dumps({"vs": "focus", "raw": raw, **r, "gain": gap, **c, "time": time.time()}, ensure_ascii=False) + "\n")
+            say(f"強さ{'（ならす前の重み）' if raw else ''}：{focus['name']}で {r['win']:.1%} ± {r['se']:.1%}（始めたときから {gap * 100:+.1f} ポイント、先攻 {r['first']:.1%}・後攻 {r['second']:.1%}、{r['eval_games']:,} 局、先読みなし）")
+            say("　相手別：" + "・".join(f"{k} {w:.0%}" for k, (w, _) in r["by_class"].items()))
+            return
         rivals = {**({f"全結合 {k}": v for k, v in foes.items()} or {"写す元の全結合": teacher}), **({"始めたときの自分": start} if start and own else {})}
         for name, op in rivals.items():
             r = duel(who, op, dev, x.eval_games)
