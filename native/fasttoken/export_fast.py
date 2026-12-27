@@ -1,8 +1,9 @@
 """Transformer（policy.pt）を、fasttoken.c が読む 1 つのファイルにする。
 
-    python -B export_fast.py policy.pt value.tkn [tokennet.py のあるフォルダ]
+    python -B export_fast.py policy.pt value.tkn [tokennet.py のあるフォルダ] [--policy]
 
 重みは fp32 のまま入れる（bf16 への丸めは読み込むときに行う）。同じ作りの新しい重みは、これで書き出して差し替えるだけでよい。
+--policy を付けると、手の点数（ft_policy）に要る重みも入れる。形勢判断（ft_value）にもそのまま使える。
 """
 import sys
 from pathlib import Path
@@ -13,7 +14,7 @@ import torch
 HERE = Path(__file__).resolve().parent
 
 
-def export(src, out, net_dir=HERE):
+def export(src, out, net_dir=HERE, policy=False):
     sys.path.insert(0, str(net_dir))
     from tokennet import GLOBAL, SLOTS, ZONES, load
     ck = torch.load(src, map_location="cpu", weights_only=False)
@@ -31,6 +32,8 @@ def export(src, out, net_dir=HERE):
         for b in n.blocks:
             ts += [*L(b.n1), *L(b.qkv), *L(b.out), *L(b.n2), *L(b.up), *L(b.down)]
         ts += [*L(n.norm), *L(n.v1), *L(n.v2)]
+        if policy:
+            ts += [n.act, *L(n.act_in), n.src_in.weight, n.dst_in.weight, *L(n.hit_in), *L(n.mix[2]), *L(n.q), *L(n.k)]
         body = np.concatenate([t.detach().numpy().astype(np.float32).ravel() for t in ts])
     if not np.isfinite(body).all():
         raise SystemExit("重みに NaN か無限大があります")
@@ -49,4 +52,5 @@ def export(src, out, net_dir=HERE):
 
 
 if __name__ == "__main__":
-    print("書き出しました:", sys.argv[2], export(sys.argv[1], sys.argv[2], *sys.argv[3:4]), "個")
+    args = [a for a in sys.argv[1:] if a != "--policy"]
+    print("書き出しました:", args[1], export(*args[:3], policy="--policy" in sys.argv), "個")

@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use swb_core::engine::EngineError;
 use swb_core::env::*;
 use swb_core::search::determinize::{determinize, Belief};
 use swb_core::search::eval::{terminal_value, EvalPosition, Evaluator};
@@ -67,6 +68,64 @@ impl Default for RaceCfg {
     fn default() -> Self {
         RaceCfg { opp_nodes: 0, next_nodes: 0, next_weight: 0.5, next_top: 3 }
     }
+}
+
+/// 相手の伏せ札の推定のしかた。
+///
+/// 既定では、相手の登録デッキの残りから一様に引く（swb-core の `determinize` のまま）。
+/// - `peek`: 測定専用。本当の相手の手札を使い、両者の山札の順と乱数だけを作り直す。実戦では使えない
+///   （AiRENA の局面では相手の手札は仮の札なので意味がない）。相手の手札が完全に読めたときの上限を測るためのもの
+/// - `idle`: 相手が使わずに残した PP で出せたはずの札 1 枚につき、その手札のもっともらしさを exp(-idle) 倍にする
+/// - `tries`: `idle` を使うとき、1 つの世界につき引く候補の数。重みに比例して 1 つを選ぶ
+#[derive(Clone, Copy, Debug)]
+pub struct HandCfg {
+    pub peek: bool,
+    pub idle: f32,
+    pub tries: usize,
+}
+
+impl Default for HandCfg {
+    fn default() -> Self {
+        HandCfg { peek: false, idle: 0.0, tries: 16 }
+    }
+}
+
+/// 相手が残した PP で出せた札が、伏せ札に何枚あるか。
+fn idle_cards(world: &Env, opp: i64) -> usize {
+    let p = world.core.p(opp);
+    p.hand.iter().filter(|h| !h.public_known && h.current_cost() <= p.mana).count()
+}
+
+/// 1 つの世界を作る。
+pub(crate) fn sample_world(root: &Env, me: i64, belief: &Belief, hand: &HandCfg, seed: u64) -> Result<Env, EngineError> {
+    let mut rng = Rng::new(seed);
+    let opp = 1 - me;
+    if hand.peek {
+        let mut w = root.clone();
+        rng.shuffle(&mut w.core.pm(me).deck);
+        rng.shuffle(&mut w.core.pm(opp).deck);
+        w.core.rng.seed(rng.next_u64());
+        w.invalidate_decision();
+        return Ok(w);
+    }
+    // 相手がまだ 1 度も手番を終えていなければ、残した PP から分かることはない
+    let p = root.core.p(opp);
+    if hand.idle <= 0.0 || hand.tries <= 1 || p.turns_started == 0 || p.mana <= 0 {
+        return determinize(root, me, belief, &mut rng);
+    }
+    // 重みつきの貯水池抽出：候補を 1 つずつ引き、重みの割合で入れ替える
+    let mut kept: Option<Env> = None;
+    let mut total = 0.0f64;
+    for _ in 0..hand.tries {
+        let w = determinize(root, me, belief, &mut Rng::new(rng.next_u64()))?;
+        let weight = (-f64::from(hand.idle) * idle_cards(&w, opp) as f64).exp();
+        total += weight;
+        let u = (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+        if kept.is_none() || u * total < weight {
+            kept = Some(w);
+        }
+    }
+    Ok(kept.expect("at least one candidate"))
 }
 
 /// 探索の規模の記録（診断用）。
@@ -769,12 +828,13 @@ fn worlds_values(
     cs: &mut CompactStats,
     deeper: Deeper,
     race: RaceCfg,
+    hand: HandCfg,
 ) -> Result<(Vec<WorldResult>, bool), SearchFailure> {
     let win = win_value(root, ev)?;
     let me = root.decision_player();
     let worlds = seeds
         .iter()
-        .map(|&s| determinize(root, me, belief, &mut Rng::new(s)))
+        .map(|&s| sample_world(root, me, belief, &hand, s))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| fail(root, SearchIssue::InvalidWorld))?;
     let burst = cfg.burst.as_deref();
@@ -1028,6 +1088,7 @@ pub fn analyze_compact(
     cs: &mut CompactStats,
     deeper: Deeper,
     race: RaceCfg,
+    hand: HandCfg,
 ) -> Analysis {
     let unsupported = cfg.prior_k > 0
         || cfg.plan.step_prior_k > 0
@@ -1059,7 +1120,7 @@ pub fn analyze_compact(
     let mut seeder = Rng::new(seed);
     let seeds: Vec<u64> = (0..worlds).map(|_| seeder.next_u64()).collect();
     let root: &Env = env;
-    let (results, all_lethal) = match worlds_values(root, cfg, belief, ev, &seeds, visited, &mut out.stats, cs, deeper, race) {
+    let (results, all_lethal) = match worlds_values(root, cfg, belief, ev, &seeds, visited, &mut out.stats, cs, deeper, race, hand) {
         Ok(r) => r,
         Err(e) => return abort(out, e),
     };
@@ -1147,7 +1208,7 @@ mod tests {
         };
         let ev = Heuristic { w: Weights::default() };
         let mut cs = CompactStats::default();
-        let out = analyze_compact(env, &cfg, &belief, &ev, 7, &HashSet::new(), &mut cs, Deeper::default(), race);
+        let out = analyze_compact(env, &cfg, &belief, &ev, 7, &HashSet::new(), &mut cs, Deeper::default(), race, HandCfg::default());
         assert!(out.error().is_none(), "{:?}", out.error());
         (out, cs)
     }

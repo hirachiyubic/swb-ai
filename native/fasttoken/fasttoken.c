@@ -6,6 +6,8 @@
 // - 行列積は AMX-BF16（なければ AVX-512 の fp32）。足し込みの本線・正規化・最後の層は fp32。
 // - 局面ごとの長さのまま計算し、詰め物をしない。
 //
+// - 方策（手の点数）も要るときは ft_policy。合法手 1 つを 1 トークンにして足す。重みは export_fast.py --policy で書き出したもの。
+//
 // ft_value は swb_teacher_set_value_fn にそのまま渡せる形：int fn(void *ctx, const uint8_t *obs, int n, float *out)
 #define _GNU_SOURCE
 #include <immintrin.h>
@@ -31,7 +33,8 @@
 #define PHI 11
 #define NG 266
 #define NSLOT 68
-#define MAXT 384            // 1 局面のトークンの上限（1 + 68 + 要約）
+#define NA 112
+#define MAXT 512            // 1 局面のトークンの上限（1 + 68 + 要約 + 合法手 112）
 #define UP(n, m) (((n) + (m) - 1) / (m) * (m))
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define V __m512
@@ -61,12 +64,16 @@ typedef struct {
     long states, tokens, miss, calls, clears, ns;
     int32_t *ids; int *start, *cut; int idcap, stcap, cutcap;
     const uint8_t *obs; float *out;
+    float *raw;              // 方策のとき：取っておくトークンの、混ぜる前の値（合法手が指すカードに使う）
+    const uint8_t *mask; float *logits; int *acts;   // 合法手（n×112）、点数の書き先、局面ごとの合法手トークンの数
+    int actcap;
     atomic_int next; int nchunk;
 } slot_mem;
 #define NSLOTS 64
 typedef struct ft {
     float *w;
     const float *table, *g1w, *g1b, *g2w, *g2b, *sw[7], *sb[7], *place, *side, *zw[15], *m0w, *m0b, *m1w, *m1b, *nw, *nb, *v1w, *v1b, *v2w, *v2b;
+    const float *act, *aw, *ab, *srcw, *dstw, *hw, *hb, *m2w, *m2b, *pqw, *pqb, *pkw, *pkb;   // 方策。act が NULL なら入っていない
     void *g2p;
     block_t b[NL];
     int16_t gcol[NG];
@@ -220,8 +227,9 @@ static int find(const ft_t *f, slot_mem *m, uint64_t a, uint64_t b, int *isnew) 
 
 
 // 局面 1 つのトークン番号を ids に。返り値は数（全体トークンは含まない）
-static int tokenize(const ft_t *f, slot_mem *m, const uint8_t *o, int32_t *ids) {
+static int tokenize(const ft_t *f, slot_mem *m, const uint8_t *o, int32_t *ids, int *slots) {
     int n = 0, slot = 0, isnew;
+    if (slots) for (int i = 0; i < NSLOT; i++) slots[i] = -1;
     for (int s = 0; s < 7; s++)
         for (int j = 0; j < SL[s].n; j++, slot++) {
             const int st = SL[s].st, c = SL[s].c;
@@ -242,8 +250,10 @@ static int tokenize(const ft_t *f, slot_mem *m, const uint8_t *o, int32_t *ids) 
                     for (int i = 0; i < D; i++) raw[i] += f->sb[s][i];
                     for (int q = 0, at = 0; q < st; q++) if (q != c && q != c + 1) { add_phi(raw, f->sw[s], in, at, r[q]); at += PHI; }
                 }
+                if (m->raw) memcpy(m->raw + (long)id * D, raw, sizeof raw);
                 finish_tok(f, raw, f->m0w, f->m0b, m->tok + id);
             }
+            if (slots) slots[slot] = id;
             ids[n++] = id;
         }
     // カード種類ごとの要約：同じ持ち主・同じ番号の札を 1 つに
@@ -292,6 +302,57 @@ static int tokenize(const ft_t *f, slot_mem *m, const uint8_t *o, int32_t *ids) 
                 for (int y = 3 - e[x].j; q->new && y < 3; y++) for (int k = 0; k < D; k++) raw[k] += W[(long)k * in + in - 3 + y];
             }
             finish_tok(f, raw, f->m1w, f->m1b, m->tok + id);
+        }
+        ids[n++] = id;
+    }
+    return n;
+}
+
+// 行動 → 指すカードの枠（元と先）。-1 = なし
+static void act_refs(int a, int *s, int *t) {
+    *s = *t = -1;
+    if (a >= 1 && a < 10) *s = a - 1;
+    else if (a >= 10 && a < 40) { *s = 24 + (a - 10) / 6; if ((a - 10) % 6) *t = 24 + 4 + (a - 10) % 6; }
+    else if (a >= 40 && a < 45) *s = 24 + a - 40;
+    else if (a >= 45 && a < 61) *s = 52 + a - 45;
+    else if (a >= 79 && a < 106) *s = (a - 79) / 3;
+    else if (a >= 106 && a < 111) *s = 24 + a - 106;
+}
+// 同じ結果になる手（同じ札が手札に 2 枚あるときの後ろの札）は点数を付けない
+static int same_card(const uint8_t *o, int i) {
+    const uint8_t *h = o + 92 + 10 * i;
+    if (!(h[0] | h[1])) return 0;
+    for (int j = 0; j < i; j++) if (!memcmp(o + 92 + 10 * j, h, 10)) return 1;
+    return 0;
+}
+// 合法手のトークン番号を ids に足す。返り値は数。順は行動番号の順
+static int tokenize_acts(const ft_t *f, slot_mem *m, const uint8_t *o, const uint8_t *mask, const int *slots, int32_t *ids) {
+    int n = 0, isnew, dup[9];
+    for (int i = 0; i < 9; i++) dup[i] = same_card(o, i);
+    for (int a = 0; a < NA; a++) {
+        if (!mask[a]) continue;
+        int s, t;
+        act_refs(a, &s, &t);
+        if (s >= 0 && s < 9 && dup[s]) continue;
+        const int is = s < 0 ? -1 : slots[s], it = t < 0 ? -1 : slots[t], b0 = o[656 + 2 * a], b1 = o[657 + 2 * a];
+        const int on = a >= 10 && a < 40, face = on && (a - 10) % 6 == 0, lead = face ? o[9] : 0;
+        const uint64_t key = (uint64_t)a << 56 | (uint64_t)b0 << 48 | (uint64_t)b1 << 40 | (uint64_t)lead << 32;
+        int id = find(f, m, key | 1, (uint64_t)(is + 1) << 32 | (uint32_t)(it + 1), &isnew);
+        if (isnew) {
+            float raw[D], y[D];
+            for (int i = 0; i < D; i++) raw[i] = f->act[(long)a * D + i] + f->ab[i] + f->hb[i];
+            add_phi(raw, f->aw, 2 * PHI, 0, b0); add_phi(raw, f->aw, 2 * PHI, PHI, b1);
+            static const float zero[D];
+            if (is >= 0) { lin1(f->srcw, zero, D, D, m->raw + (long)is * D, y); for (int i = 0; i < D; i++) raw[i] += y[i]; }
+            if (it >= 0) { lin1(f->dstw, zero, D, D, m->raw + (long)it * D, y); for (int i = 0; i < D; i++) raw[i] += y[i]; }
+            if (on) {  // 攻撃の結果：倒せるか・生き残るか・差・相手リーダーを倒せるか・残り体力
+                const uint8_t *me = o + 272 + 16 * ((a - 10) / 6), *op = o + 272 + 16 * (4 + (a - 10) % 6);
+                float h[6] = {0, 0, 0, 0, 0, 1};
+                if (face) { h[3] = me[2] >= lead; h[4] = (lead > me[2] ? lead - me[2] : 0) / 20.0f; }
+                else { float d = (me[2] - op[3]) / 5.0f; h[0] = me[2] >= op[3]; h[1] = me[3] > op[2]; h[2] = d > 2 ? 2 : d < -2 ? -2 : d; }
+                for (int k = 0; k < 6; k++) for (int i = 0; i < D; i++) raw[i] += f->hw[i * 6 + k] * h[k];
+            }
+            finish_tok(f, raw, f->m2w, f->m2b, m->tok + id);
         }
         ids[n++] = id;
     }
@@ -489,6 +550,23 @@ static void run_chunk(const ft_t *f, const slot_mem *sm, work_t *wk, int s0, int
         for (int k = 0; k < D; k += 16) _mm512_store_ps(z + k, vgelu(_mm512_load_ps(z + k)));
         lin1(f->v2w, f->v2b, 1, D, z, &v);
         sm->out[s0 + s] = tanhf(v);
+        if (!sm->logits) continue;
+        // 方策：全体トークンを問い、合法手トークンを鍵にした内積
+        const uint8_t *o = sm->obs + (long)(s0 + s) * OBS, *mk = sm->mask + (long)(s0 + s) * NA;
+        float *lg = sm->logits + (long)(s0 + s) * NA, qv[D] __attribute__((aligned(64))), kv[D] __attribute__((aligned(64)));
+        lin1(f->pqw, f->pqb, D, D, h, qv);
+        int at = L - sm->acts[s0 + s];
+        for (int a = 0; a < NA; a++) {
+            lg[a] = -1e9f;
+            int sl, tg;
+            act_refs(a, &sl, &tg);
+            if (!mk[a] || (sl >= 0 && sl < 9 && same_card(o, sl))) continue;
+            norm_row(x + (long)(pos[s] + at++) * D, f->nw, f->nb, t);
+            lin1(f->pkw, f->pkb, D, D, t, kv);
+            V u = _mm512_setzero_ps();
+            for (int k = 0; k < D; k += 16) u = FMA(_mm512_load_ps(qv + k), _mm512_load_ps(kv + k), u);
+            lg[a] = _mm512_reduce_add_ps(u) / 16;
+        }
     }
 }
 
@@ -538,14 +616,14 @@ static void *grow(void *p, int *cap, long need, size_t each) {
 }
 
 // 1 局面 = obs の 1,792 バイト。返り値 0 = 成功。複数のスレッドから同時に呼んでよい
-int ft_value(void *ctx, const uint8_t *obs, int n, float *out) {
-    ft_t *f = ctx;
+static int run(ft_t *f, const uint8_t *obs, const uint8_t *mask, int n, float *out, float *logits) {
     if (!f || n < 0 || n > 1 << 20) return 1;
     if (!n) return 0;
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     slot_mem *q = borrow(f);
     q->calls++;
+    if (f->act && !q->raw) q->raw = big((size_t)f->cap * D * 4);
     for (int s = 0; s < n;) {
         const int most = MIN(n - s, 1024);
         q->start = grow(q->start, &q->stcap, most + 1, sizeof(int));
@@ -554,9 +632,16 @@ int ft_value(void *ctx, const uint8_t *obs, int n, float *out) {
         // 表があふれそうなら空にする。1 回で使う局面は、表に必ず収まる数に区切る
         if (q->ntok > f->cap / 2) { memset(q->ent, 0, (size_t)(f->mask + 1) * sizeof(ent_t)); q->ntok = 0; q->clears++; }
         int m = 0, at = 0;
-        for (; m < most && q->ntok + MAXT < f->cap; m++) { q->start[m] = at; at += tokenize(f, q, obs + (long)(s + m) * OBS, q->ids + at); }
+        if (logits) q->acts = grow(q->acts, &q->actcap, most, sizeof(int));
+        for (; m < most && q->ntok + MAXT < f->cap; m++) {
+            int slots[NSLOT];
+            const uint8_t *o = obs + (long)(s + m) * OBS;
+            q->start[m] = at;
+            at += tokenize(f, q, o, q->ids + at, logits ? slots : NULL);
+            if (logits) at += q->acts[m] = tokenize_acts(f, q, o, mask + (long)(s + m) * NA, slots, q->ids + at);
+        }
         q->start[m] = at;
-        q->obs = obs + (long)s * OBS; q->out = out + s;
+        q->obs = obs + (long)s * OBS; q->out = out + s; q->mask = logits ? mask + (long)s * NA : NULL; q->logits = logits ? logits + (long)s * NA : NULL;
         // トークンの数がそろうように区切る
         const int help = f->nthr > 1 && !pthread_mutex_trylock(&f->pool);
         int want = f->step, k = 0, c = 0;
@@ -578,6 +663,13 @@ int ft_value(void *ctx, const uint8_t *obs, int n, float *out) {
     q->ns += (t1.tv_sec - t0.tv_sec) * 1000000000L + t1.tv_nsec - t0.tv_nsec;
     pthread_mutex_unlock(&q->mu);
     return 0;
+}
+
+int ft_value(void *ctx, const uint8_t *obs, int n, float *out) { return run(ctx, obs, NULL, n, out, NULL); }
+// 形勢判断と手の点数。mask と logits は n×112。打てない手と、同じ札の重複は -1e9。方策の重みが入っていなければ 1 を返す
+int ft_policy(void *ctx, const uint8_t *obs, const uint8_t *mask, int n, float *out, float *logits) {
+    ft_t *f = ctx;
+    return !f || !f->act || !mask || !logits ? 1 : run(f, obs, mask, n, out, logits);
 }
 
 // ------------------------------------------------ 読み込み
@@ -625,6 +717,10 @@ void *ft_load(const char *path, int threads) {
         b->q = pack(b->qw, 3 * D, D); b->o = pack(b->ow, D, D); b->u = pack(b->uw, FF, D); b->d = pack(b->dw, D, FF);
     }
     TAKE(f->nw, D); TAKE(f->nb, D); TAKE(f->v1w, D * 2 * D); TAKE(f->v1b, D); TAKE(f->v2w, D); TAKE(f->v2b, 1);
+    if (p - f->w != n[1]) {
+        TAKE(f->act, NA * D); TAKE(f->aw, D * 2 * PHI); TAKE(f->ab, D); TAKE(f->srcw, D * D); TAKE(f->dstw, D * D); TAKE(f->hw, D * 6); TAKE(f->hb, D);
+        TAKE(f->m2w, D * D); TAKE(f->m2b, D); TAKE(f->pqw, D * D); TAKE(f->pqb, D); TAKE(f->pkw, D * D); TAKE(f->pkb, D);
+    }
     if (p - f->w != n[1]) { fprintf(stderr, "fasttoken: 重みの数が合いません %ld %ld\n", (long)(p - f->w), (long)n[1]); return NULL; }
     f->g2p = pack(f->g2w, D, D);
     f->gt = big((size_t)NG * 256 * D * 4);
@@ -656,7 +752,7 @@ void ft_free(void *ctx) {
     for (int i = 1; i < f->nthr; i++) pthread_join(f->th[i], NULL);
     for (int l = 0; l < NL; l++) { free(f->b[l].q); free(f->b[l].o); free(f->b[l].u); free(f->b[l].d); }
     free(f->g2p); free(f->gt); free(f->th);
-    for (int i = 0; i < NSLOTS; i++) { slot_mem *m = f->sl + i; free(m->tok); free(m->ent); free(m->ids); free(m->start); free(m->cut); drop_work(&m->wk); }
+    for (int i = 0; i < NSLOTS; i++) { slot_mem *m = f->sl + i; free(m->tok); free(m->ent); free(m->ids); free(m->start); free(m->cut); free(m->raw); free(m->acts); drop_work(&m->wk); }
     free(f->w); free(f);
 }
 
