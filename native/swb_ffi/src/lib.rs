@@ -1253,7 +1253,7 @@ pub unsafe extern "C" fn swb_env_clone(env: *const Env) -> *mut Env {
     guarded(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(env.as_ref().ok_or("null env")?.clone()))))
 }
 
-/// n 個の局面の観測（n×1792）と合法手（n×112）をまとめて書く。手の説明は作らない。成功で 0。
+/// n 個の局面の観測（n×1792）と合法手（n×112）をまとめて書く。合法手は本番のエクストラPPの使い方に合わせて減らす（rollout::arena_mask）。手の説明は作らない。成功で 0。
 #[no_mangle]
 pub unsafe extern "C" fn swb_envs_obs(envs: *const *mut Env, n: i32, obs: *mut u8, mask: *mut u8) -> i32 {
     guarded(-1, || {
@@ -1270,6 +1270,7 @@ pub unsafe extern "C" fn swb_envs_obs(envs: *const *mut Env, n: i32, obs: *mut u
             for (a, &legal) in m.iter().enumerate().take(ACTION_SIZE) {
                 *mask.add(i * ACTION_SIZE + a) = legal as u8;
             }
+            rollout::arena_mask(env, row, std::slice::from_raw_parts_mut(mask.add(i * ACTION_SIZE), ACTION_SIZE))?;
         }
         Ok(0)
     })
@@ -1289,5 +1290,28 @@ pub unsafe extern "C" fn swb_teacher_last_roll(t: *mut TeacherHandle, actions: *
             *values.add(i) = v;
         }
         Ok(n as i32)
+    })
+}
+
+/// 指定した手 `actions`（n 個）ごとに、同じ `worlds` 個の世界で打ち、続きを両者とも方策で `depth` 手番先まで進めた形勢の平均（手番の側から見た -1〜1）を `out` に書く。
+/// 候補の絞り込みをせず、どの手も同じ条件で比べるためのもの（候補から漏れた手の調査、学習の教師作り）。`swb_teacher_set_policy_fn` が必要。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_rollout(t: *mut TeacherHandle, env: *mut Env, actions: *const i32, n: i32, worlds: i32, depth: i32, seed: u64, out: *mut f32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let env = env.as_mut().ok_or("null env")?;
+        if actions.is_null() || out.is_null() || n <= 0 || worlds <= 0 || depth <= 0 {
+            return Err("bad rollout arguments".into());
+        }
+        let p = t.policy.ok_or("no policy")?;
+        let mask = env.action_mask().map_err(|e| format!("mask: {e:?}"))?;
+        let acts = std::slice::from_raw_parts(actions, n as usize);
+        if acts.iter().any(|&a| a < 0 || !mask.get(a as usize).copied().unwrap_or(false)) {
+            return Err("illegal action".into());
+        }
+        let acts: Vec<u16> = acts.iter().map(|&a| a as u16).collect();
+        let v = rollout::rollout(&p, env, &t.belief, &t.hand, &acts, worlds as usize, i64::from(depth), seed, t.cfg.threads)?;
+        std::slice::from_raw_parts_mut(out, n as usize).copy_from_slice(&v);
+        Ok(0)
     })
 }
