@@ -142,7 +142,11 @@ rng, gen = random.Random(seed), torch.Generator(device=dev).manual_seed(seed)
 torch.manual_seed(seed)
 N, T = C["envs"], C["horizon"]
 # [修正1] past_frac=1.0: 全スロットで相手側を rival が打つ
-ar = Arena(N, x.threads, make_decks(rng, focus=focus), 1.0, seed, rng, 0.6)
+# [修正] 相手を100% nightmare11-revive にする（make_decks の uniform プールを除外）
+decks = make_decks(rng, focus=focus)
+n_uniform = len(decks.weights) - len(focus["opponents"])
+decks.weights = [0.0] * n_uniform + [1.0 / len(focus["opponents"])] * len(focus["opponents"])
+ar = Arena(N, x.threads, decks, 1.0, seed, rng, 0.6)
 extra_pp(ar, 0, N)
 past_slot, seat = torch.from_numpy(ar.past).to(dev), torch.from_numpy(ar.my_seat)
 

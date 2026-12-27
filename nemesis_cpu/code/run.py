@@ -1,7 +1,7 @@
 """分散 CPU 学習のうち、指定した役を起動する。
 
-    python -u -B run.py --worker N    # 作業役（N = 1, 2, ...）
-    python -u -B run.py --merge       # まとめ役
+    python -u -B run.py --root /mnt/project-files/nemesis_cpu/run --role worker --worker 1 --threads 4 --max-minutes 9
+    python -u -B run.py --root /mnt/project-files/nemesis_cpu/run --role merge --max-minutes 240
 
 各セッションがまず PyTorch と swb_core を入れてから学習を始める。
 """
@@ -13,13 +13,19 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent / "run"
 
 ap = argparse.ArgumentParser()
+ap.add_argument("--root", type=Path, default=HERE.parent / "run")
+ap.add_argument("--role", choices=["worker", "merge"], default=None)
 ap.add_argument("--worker", type=int, default=0)
 ap.add_argument("--merge", action="store_true")
+ap.add_argument("--threads", type=int, default=4)
 ap.add_argument("--max-minutes", type=float, default=9)
 x = ap.parse_args()
+if x.role == "worker":
+    pass
+elif x.role == "merge":
+    x.merge = True
 
 
 def log(*a):
@@ -49,15 +55,17 @@ if whl:
         run(f"pip install -q {whl[0]} 2>&1 | tail -3")
 
 # ---- 起動 ----
+ROOT = x.root
 if x.merge:
     log("まとめ役を起動します")
     os.execvp(sys.executable, [sys.executable, "-u", "-B", str(HERE / "merge.py"),
                                 "--root", str(ROOT), "--max-minutes", str(x.max_minutes)])
 elif x.worker:
-    log(f"作業役 {x.worker} を起動します")
+    log(f"作業役 {x.worker} を起動します（{x.threads} スレッド）")
     os.execvp(sys.executable, [sys.executable, "-u", "-B", str(HERE / "worker.py"),
                                 "--root", str(ROOT), "--worker", str(x.worker),
+                                "--threads", str(x.threads),
                                 "--max-minutes", str(x.max_minutes)])
 else:
-    print("--worker N か --merge を指定してください")
+    print("--role worker --worker N か --role merge を指定してください")
     sys.exit(1)

@@ -50,6 +50,17 @@ rival_net = load(rival_ck).to(dev).eval()
 a = Tok(net, dev, lambda: torch.no_grad(), 128)
 b = Tok(rival_net, dev, lambda: torch.no_grad(), 128)
 
+# make_decks を上書きして相手を100% focus のナイトメアにする
+import train_token
+_orig_make_decks = train_token.make_decks
+def _focus_only_make_decks(rng, kinds=None, file="decks15.json", focus=None):
+    d = _orig_make_decks(rng, kinds, file, focus)
+    if focus:
+        n_uniform = len(d.weights) - len(focus["opponents"])
+        d.weights = [0.0] * n_uniform + [1.0 / len(focus["opponents"])] * len(focus["opponents"])
+    return d
+train_token.make_decks = _focus_only_make_decks
+
 rng = random.Random(int(time.time()))
 t0 = time.time()
 r = duel(a, b, dev, games=x.games, threads=x.threads, focus=focus)
