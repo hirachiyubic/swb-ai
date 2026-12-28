@@ -58,5 +58,23 @@
    "lr=1.2e-4",
    "outer=2.0"
   ]
+ },
+ {
+  "deck": "witch_spell2_r2",
+  "start": "witch_r1.pt",
+  "set": [
+   "goal_samples=1e8",
+   "lr=1.2e-4",
+   "outer=2.0"
+  ]
+ },
+ {
+  "deck": "nemesis_doll_r2",
+  "start": "nemesis_r1.pt",
+  "set": [
+   "goal_samples=1e8",
+   "lr=1.2e-4",
+   "outer=2.0"
+  ]
  }
 ]
