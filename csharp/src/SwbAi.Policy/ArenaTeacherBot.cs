@@ -19,6 +19,8 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     private readonly int _secondPlan;
     /// <summary>--search policy_only=1。手・効果の選択・マリガンを、すべて方策の一番高い手で決める。</summary>
     private readonly bool _policyOnly;
+    /// <summary>--search policy_mulligan=1。先読みは残し、マリガンだけ方策で決める（policy_only=1 なら常に方策）。</summary>
+    private readonly bool _policyMulligan;
     private PolicyModel? _oppValueModel;
     private int? _oppValueClass;
     private bool _oppValueOn;
@@ -40,7 +42,8 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         // 元の探索（compact=0）で世界を何個ずつ探索するか（既定 4）。0 で分けない。既定の「局面を小さく持つ探索」では使わない
         if (worldChunk is { } wc) _teacher.SetParam("world_chunk", wc);
         // 探索の作りの設定（compact、node_cap、reply_beam など。swb_teacher_set_param の名前）
-        foreach (var (k, v) in search ?? new Dictionary<string, float>()) _teacher.SetParam(k, v);
+        foreach (var (k, v) in search ?? new Dictionary<string, float>())
+            if (k != "policy_mulligan") _teacher.SetParam(k, v); // policy_mulligan はこちら側だけの設定
         if (valueModel is not null) _teacher.SetValueModel(valueModel, valueAlpha);
         // oppValueClass があれば、相手がそのクラスの対局でだけ相手用モデルを使う（対局の初めに切り替える）
         if (valueModel is not null && oppValueModel is not null)
@@ -55,6 +58,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         // 後攻の方針（エクストラPPは探索側、マリガンはこちら）
         _secondPlan = (int)(search?.GetValueOrDefault("second_plan") ?? 0f);
         _policyOnly = (search?.GetValueOrDefault("policy_only") ?? 0f) != 0f;
+        _policyMulligan = _policyOnly || (search?.GetValueOrDefault("policy_mulligan") ?? 0f) != 0f;
         _fallback = new RuleBot(cards) { MulliganKeep = mulliganKeep };
         _log = log ?? (_ => { });
         Name = _policyOnly ? "policy_only" : $"teacher:{worlds}:{beam}" + (valueModel is null ? "" : $":value{valueAlpha}") + (priorModel is null ? "" : $":prior{priorWeight}");
@@ -132,7 +136,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
                 }
             }
         }
-        if (_policyOnly && pool.Any(c => c.Candidate.Kind == ActKind.Mulligan) && PolicyMulligan(state, view, pool) is { } m)
+        if (_policyMulligan && pool.Any(c => c.Candidate.Kind == ActKind.Mulligan) && PolicyMulligan(state, view, pool) is { } m)
         {
             SearchMoves++;
             return m;

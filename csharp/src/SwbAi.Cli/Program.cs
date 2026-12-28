@@ -227,6 +227,7 @@ try
                          [--search lethal_nodes=1000000,lethal_worlds=8]        teacher の探索の前にリーサル計算（このターンで倒し切る手順を探す）
                          [--search second_plan=1]                               後攻のナイトメアの打ち方（1 前のめり、2 キャットまでエクストラPPをためる）
                          [--search policy_only=1]                               先読みをやめ、手・選択・マリガンをすべて方策（方策入りの .tkn）で決める
+                         [--search policy_mulligan=1]                           先読みは残し、マリガンだけ方策で決める
                          [--state-dir DIR]                                      自分の手番ごとの state を残す（棋譜の振り返り用）
                          [--world-chunk 4]                                      元の探索（compact=0）で一度に探索する世界の数（0 で分けない）
                                                             SV AiRENA で対局（SVA_API_KEY）

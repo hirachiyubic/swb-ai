@@ -24,4 +24,5 @@ Windows 上で直接ビルドする場合は `cargo build --release` で `target
 - `swb_teacher_policy_mulligan`：学習と同じマリガンの局面を作り、配られた 4 枚が同じになる種を探して、そこで選ぶ。
 - `libswb_ffi.so` は `stage10/set11_engine.patch` を当てた swb-core で作る。当てないと第11弾の `swb_bundle.json` を読めない：
   `cargo build --release --config 'patch."https://github.com/SZBAI/swb-core.git".swb-core.path="/path/to/swb-core"'`
+- 先読みを残してマリガンだけ方策で決めるときは `--search policy_mulligan=1`（C# 側だけの設定）。
 - C# テスト 74 件は通っている。Windows 用の `swb_ffi.dll` は作り直していない。
