@@ -105,6 +105,15 @@ public static partial class SwbNative
     [LibraryImport(Lib)]
     private static unsafe partial int swb_teacher_set_opp_value_fn(IntPtr t, delegate* unmanaged[Cdecl]<IntPtr, byte*, int, float*, int> f, IntPtr ctx);
 
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_set_policy_fn(IntPtr t, delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, int, float*, float*, int> f, IntPtr ctx);
+
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_last_roll(IntPtr t, int* actions, float* values, int cap);
+
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_policy_mulligan(IntPtr t, long classA, long classB, long* decks, int me, long* hand, int n);
+
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
     private static unsafe int ValueCallback(IntPtr ctx, byte* obs, int n, float* output)
     {
@@ -274,7 +283,13 @@ public static partial class SwbNative
             {
                 if (_model.IsAllocated) _model.Free();
                 _model = GCHandle.Alloc(model);
-                if (swb_teacher_set_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_model), alpha) != 0)
+                int r = model.Fast is { } fast
+                    ? swb_teacher_set_value_fn(_h, fast.Function, fast.Context, alpha)
+                    : swb_teacher_set_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_model), alpha);
+                if (r != 0)
+                    throw new SwbNativeException(TakeError());
+                // 同じ重みの方策も渡す。使うかどうかは --search の roll_worlds・policy_prior で決まる（どちらもなければ使わない）
+                if (model.Fast is { } f && f.PolicyFunction != null && swb_teacher_set_policy_fn(_h, f.PolicyFunction, f.Context) != 0)
                     throw new SwbNativeException(TakeError());
             }
         }
@@ -288,7 +303,10 @@ public static partial class SwbNative
             {
                 if (_oppModel.IsAllocated) _oppModel.Free();
                 _oppModel = GCHandle.Alloc(model);
-                if (swb_teacher_set_opp_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_oppModel)) != 0)
+                int r = model.Fast is { } fast
+                    ? swb_teacher_set_opp_value_fn(_h, fast.Function, fast.Context)
+                    : swb_teacher_set_opp_value_fn(_h, &ValueCallback, GCHandle.ToIntPtr(_oppModel));
+                if (r != 0)
                     throw new SwbNativeException(TakeError());
             }
         }
@@ -352,6 +370,21 @@ public static partial class SwbNative
             }
         }
 
+        /// <summary>方策が選ぶマリガン。戻す札の、hand の中での番号を返す。decks は先攻・後攻のデッキ。</summary>
+        public unsafe List<int> PolicyMulligan(IReadOnlyList<int> first, int firstClass, IReadOnlyList<int> second, int secondClass, bool isFirst, IReadOnlyList<int> hand)
+        {
+            if (first.Count != 40 || second.Count != 40) throw new SwbNativeException($"デッキが 40 枚ではありません（{first.Count}・{second.Count}）");
+            var d = first.Concat(second).Select(x => (long)x).ToArray();
+            var h = hand.Select(x => (long)x).ToArray();
+            lock (Gate)
+                fixed (long* pd = d, ph = h)
+                {
+                    int bits = swb_teacher_policy_mulligan(_h, firstClass, secondClass, pd, isFirst ? 0 : 1, ph, h.Length);
+                    if (bits < 0) throw new SwbNativeException(TakeError());
+                    return Enumerable.Range(0, h.Length).Where(i => (bits >> i & 1) == 1).ToList();
+                }
+        }
+
         /// <summary>直近の Act の、手ごとの平均評価値（-1〜1）。リーサル計算で決めたときは空。</summary>
         public unsafe IReadOnlyDictionary<int, float> LastValues()
         {
@@ -361,6 +394,18 @@ public static partial class SwbNative
             lock (Gate) n = swb_teacher_last_q(_h, a, q, ActionSize);
             var d = new Dictionary<int, float>();
             for (int i = 0; i < n; i++) d[a[i]] = q[i];
+            return d;
+        }
+
+        /// <summary>直近の Act で、続きを方策で打って比べた候補と平均の形勢（--search roll_worlds=...）。比べていなければ空。</summary>
+        public unsafe IReadOnlyDictionary<int, float> LastRollouts()
+        {
+            int* a = stackalloc int[ActionSize];
+            float* v = stackalloc float[ActionSize];
+            int n;
+            lock (Gate) n = swb_teacher_last_roll(_h, a, v, ActionSize);
+            var d = new Dictionary<int, float>();
+            for (int i = 0; i < n; i++) d[a[i]] = v[i];
             return d;
         }
 

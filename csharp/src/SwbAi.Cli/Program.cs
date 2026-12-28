@@ -184,7 +184,7 @@ try
             if (vm is not null) teacher.SetValueModel(vm, float.Parse(opts.Get("value-alpha", "0.5"), System.Globalization.CultureInfo.InvariantCulture));
             if (opts.Int("world-chunk") is { } wc) teacher.SetParam("world_chunk", wc);
             foreach (var (name, v) in ParseWeights(opts.GetOrNull("search")) ?? new Dictionary<string, float>()) teacher.SetParam(name, v);
-            int rounds = opts.Int("rounds") ?? 1, k = 0;
+            int rounds = opts.Int("rounds") ?? 1, k = 0, rolled = 0;
             double total = 0, slowest = 0;
             for (int r = 0; r < rounds; r++)
                 foreach (var spec in specs)
@@ -195,11 +195,12 @@ try
                     double sec = sw.Elapsed.TotalSeconds;
                     total += sec;
                     if (sec > slowest) slowest = sec;
+                    if (teacher.LastRollouts().Count > 0) rolled++;
                     if (sec > 30) Console.WriteLine($"  {k + 1}手目: {sec:F0}秒");
                     if (++k % 100 == 0)
                         Console.WriteLine($"{k}手 RSS={Environment.WorkingSet / (1 << 20)}MB GCヒープ={GC.GetTotalMemory(false) / (1 << 20)}MB");
                 }
-            Console.WriteLine($"{k}手 平均 {total / Math.Max(k, 1):F1}秒 最大 {slowest:F0}秒 RSS={Environment.WorkingSet / (1 << 20)}MB");
+            Console.WriteLine($"{k}手 平均 {total / Math.Max(k, 1):F1}秒 最大 {slowest:F0}秒 続きを打って比べた手 {rolled} RSS={Environment.WorkingSet / (1 << 20)}MB");
             return 0;
         }
 
@@ -225,6 +226,7 @@ try
                          [--search compact=0,node_cap=40000]                    teacher の探索の作り（compact=0 で局面を丸ごと持つ元の探索）
                          [--search lethal_nodes=1000000,lethal_worlds=8]        teacher の探索の前にリーサル計算（このターンで倒し切る手順を探す）
                          [--search second_plan=1]                               後攻のナイトメアの打ち方（1 前のめり、2 キャットまでエクストラPPをためる）
+                         [--search policy_only=1]                               先読みをやめ、手・選択・マリガンをすべて方策（方策入りの .tkn）で決める
                          [--state-dir DIR]                                      自分の手番ごとの state を残す（棋譜の振り返り用）
                          [--world-chunk 4]                                      元の探索（compact=0）で一度に探索する世界の数（0 で分けない）
                                                             SV AiRENA で対局（SVA_API_KEY）

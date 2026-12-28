@@ -24,7 +24,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod compact;
-pub use compact::{analyze_compact, CompactStats, Deeper, RaceCfg};
+pub mod rollout;
+use rollout::{Policy, PolicyFn, RolloutCfg};
+pub use compact::{analyze_compact, CompactStats, Deeper, HandCfg, RaceCfg};
 mod aggro;
 pub use aggro::AggroCfg;
 mod lethal;
@@ -231,6 +233,8 @@ struct CallbackEval {
     f: ValueFn,
     ctx: usize,
     alpha: f32,
+    /// 手番の途中の局面（ビームの絞り込み）で、価値に掛ける重み。0 なら手書き評価だけで絞る。
+    step_alpha: f32,
     /// 相手視点の観測を採点するモデル（swb_teacher_set_opp_value_fn）。None なら f を使う。
     opp: Option<(ValueFn, usize)>,
     /// 探索を始めた側（swb_teacher_act が手番ごとに書く）。
@@ -262,7 +266,8 @@ fn obs_key(obs: &[u8]) -> u128 {
     ((a.finish() as u128) << 64) | b.finish() as u128
 }
 
-// 探索は threads=1 で回すので、コールバックは常に呼び出し元のスレッドから呼ばれる
+// threads=1（既定）なら、コールバックは常に呼び出し元のスレッドから呼ばれる。
+// threads を 2 以上にするのは、f と ctx が複数のスレッドから同時に呼べるとき（libfasttoken の ft_value など）だけにすること
 unsafe impl Sync for CallbackEval {}
 
 impl Evaluator for CallbackEval {
@@ -278,10 +283,13 @@ impl Evaluator for CallbackEval {
     }
     fn eval_positions(&self, items: &[EvalPosition<'_>], out: &mut [f32], leaves: bool) {
         if !leaves {
+            if self.step_alpha > 0.0 {
+                return self.run(self.f, self.ctx, items, out, self.step_alpha);
+            }
             return self.heur.eval_positions(items, out, false);
         }
         let Some((f2, ctx2)) = self.opp else {
-            return self.run(self.f, self.ctx, items, out);
+            return self.run(self.f, self.ctx, items, out, self.alpha);
         };
         // 観測の視点（次に手を選ぶ側）が探索を始めた側なら自分用のモデル、相手側なら相手用のモデルに問い合わせる
         let root = self.root.load(std::sync::atomic::Ordering::Relaxed);
@@ -296,7 +304,7 @@ impl Evaluator for CallbackEval {
             }
             let sub: Vec<EvalPosition<'_>> = idx.iter().map(|&i| items[i]).collect();
             let mut vals = vec![0f32; sub.len()];
-            self.run(f, ctx, &sub, &mut vals);
+            self.run(f, ctx, &sub, &mut vals, self.alpha);
             for (k, &i) in idx.iter().enumerate() {
                 out[i] = vals[k];
             }
@@ -309,21 +317,26 @@ impl Evaluator for CallbackEval {
 
 impl CallbackEval {
     /// 葉の局面を 1 つのモデル（コールバック f）で採点し、手書き評価と混ぜる。
-    fn run(&self, f: ValueFn, fctx: usize, items: &[EvalPosition<'_>], out: &mut [f32]) {
+    fn run(&self, f: ValueFn, fctx: usize, items: &[EvalPosition<'_>], out: &mut [f32], alpha: f32) {
         let n = items.len();
         if n == 0 {
             return;
         }
         let osz = swb_core::obs_v4::OBS_V4_SIZE;
         let mut heur = vec![0f32; n];
-        if self.alpha < 1.0 {
+        if alpha < 1.0 {
             self.heur.eval_positions(items, &mut heur, true);
         }
         // 観測を作ってキャッシュを引き、初めての観測だけをコールバックに VALUE_BATCH 局面ずつ渡す
         // （一度に渡す量で受け側のメモリのピークが決まるため）
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.map.len() > VALUE_CACHE_MAX {
-            cache.map.clear();
+        // 鍵を持ったままコールバックを呼ばない（threads が 2 以上のとき、ほかのスレッドの採点を待たせないため）。
+        // 同じ局面を 2 つのスレッドが同時に問い合わせることはあるが、値は同じになる
+        let lock = || self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut cache = lock();
+            if cache.map.len() > VALUE_CACHE_MAX {
+                cache.map.clear();
+            }
         }
         let cap = n.min(VALUE_BATCH);
         let mut buf = vec![0u8; cap * osz];
@@ -332,26 +345,34 @@ impl CallbackEval {
         let mut asked: Vec<(usize, bool, u128)> = Vec::with_capacity(cap);
         let mut later: Vec<(usize, bool, u128)> = vec![];
         let mut row = vec![0u8; osz];
-        let mut pending: std::collections::HashSet<u128> = std::collections::HashSet::new();
+        // この呼び出しで問い合わせた局面。値が決まるまでは NaN（表はほかのスレッドが空にすることがあるので、ここにも持つ）
+        let mut pending: HashMap<u128, f32> = HashMap::new();
         let fail = |out: &mut [f32]| {
             self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
             out.fill(f32::NAN);
         };
-        let mix = |v: f32, flip: bool, h: f32| self.alpha * (if flip { -v } else { v }) + (1.0 - self.alpha) * h;
+        let mix = |v: f32, flip: bool, h: f32| alpha * (if flip { -v } else { v }) + (1.0 - alpha) * h;
         for (i, p) in items.iter().enumerate() {
             let flip = match p.encode_value(&mut row) {
                 Ok(f) => f,
                 Err(_) => return fail(out),
             };
             let key = obs_key(&row);
-            cache.asked += 1;
-            if let Some(&v) = cache.map.get(&key) {
-                cache.hits += 1;
+            let known = {
+                let mut cache = lock();
+                cache.asked += 1;
+                let v = cache.map.get(&key).copied();
+                cache.hits += (v.is_some() || pending.contains_key(&key)) as u64;
+                v
+            };
+            if let Some(v) = known {
+                // 同じ呼び出しの中で先に出た局面が、ほかのスレッドで採点されたときもここを通る
                 out[i] = mix(v, flip, heur[i]);
                 continue;
             }
-            if !pending.insert(key) {
-                cache.hits += 1;
+            if let std::collections::hash_map::Entry::Vacant(e) = pending.entry(key) {
+                e.insert(f32::NAN);
+            } else {
                 later.push((i, flip, key));
                 continue;
             }
@@ -362,7 +383,9 @@ impl CallbackEval {
                 if (f)(fctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
                     return fail(out);
                 }
+                let mut cache = lock();
                 for (j, &(slot, flip, key)) in asked.iter().enumerate() {
+                    pending.insert(key, vals[j]);
                     cache.map.insert(key, vals[j]);
                     out[slot] = mix(vals[j], flip, heur[slot]);
                 }
@@ -373,15 +396,17 @@ impl CallbackEval {
             if (f)(fctx as *mut std::ffi::c_void, buf.as_ptr(), asked.len() as i32, vals.as_mut_ptr()) != 0 {
                 return fail(out);
             }
+            let mut cache = lock();
             for (j, &(slot, flip, key)) in asked.iter().enumerate() {
+                pending.insert(key, vals[j]);
                 cache.map.insert(key, vals[j]);
                 out[slot] = mix(vals[j], flip, heur[slot]);
             }
         }
         for (slot, flip, key) in later {
-            match cache.map.get(&key) {
-                Some(&v) => out[slot] = mix(v, flip, heur[slot]),
-                None => return fail(out),
+            match pending.get(&key) {
+                Some(&v) if v.is_finite() => out[slot] = mix(v, flip, heur[slot]),
+                _ => return fail(out),
             }
         }
     }
@@ -406,6 +431,21 @@ pub struct TeacherHandle {
     deeper: Deeper,
     /// 相手のリーサルと次の自分の手番のリーサルを読む設定（compact のときだけ）。
     race: RaceCfg,
+    /// 相手の伏せ札の推定のしかた（compact のときだけ）。
+    hand: HandCfg,
+    /// 手番の途中の絞り込みに価値を混ぜる重み。swb_teacher_set_value_fn の前に設定しておく。
+    step_alpha: f32,
+    /// マリガンを価値で選ぶときの世界の数。0 なら表かコスト基準。
+    mull_worlds: usize,
+    /// 方策（手の選び方）と、その組み込み方（rollout.rs）。
+    policy: Option<Policy>,
+    roll: RolloutCfg,
+    /// 探索とリーサル計算をせず、方策の点数が一番高い手をそのまま打つ。
+    policy_only: bool,
+    /// policy_only で、この手番に打った局面と手（同じ局面に戻ったら別の手にする）。
+    tried: rollout::Tried,
+    /// 直近の手で、続きを打って比べた候補と平均の形勢。
+    last_roll: Vec<(u16, f32)>,
     /// 探索の前に行うリーサル計算（lethal.rs）。nodes が 0 なら行わない。
     lethal: LethalCfg,
     lethal_stats: LethalStats,
@@ -475,6 +515,14 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             last: CompactStats::default(),
             deeper: Deeper::default(),
             race: RaceCfg::default(),
+            hand: HandCfg::default(),
+            step_alpha: 0.0,
+            mull_worlds: 0,
+            policy: None,
+            roll: RolloutCfg::default(),
+            policy_only: false,
+            tried: rollout::Tried::default(),
+            last_roll: vec![],
             lethal: LethalCfg::default(),
             lethal_stats: LethalStats::default(),
             aggro: AggroCfg::default(),
@@ -528,6 +576,15 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
         }
         // 探索の作りに関わる設定
         match name {
+            // 探索を分担するスレッドの数（compact のときだけ）。結果はスレッドの数によらず同じ。
+            // 2 以上にすると、価値のコールバックは複数のスレッドから同時に呼ばれる
+            "threads" => {
+                if !(1.0..=64.0).contains(&value) {
+                    return Err("threads must be in 1..=64".into());
+                }
+                t.cfg.threads = value as usize;
+                return Ok(0);
+            }
             "compact" => {
                 t.compact = value != 0.0;
                 t.lines.invalidate();
@@ -569,6 +626,45 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
                     "xpp_hold" => t.aggro.xpp_hold = value,
                     _ => t.aggro.sep_hold = value,
                 }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "roll_worlds" | "roll_depth" | "roll_q" | "roll_p" | "roll_mix" | "policy_prior" => {
+                if value < 0.0 || (name == "roll_mix" && value > 1.0) || (name == "roll_depth" && value < 1.0) {
+                    return Err(format!("{name} is out of range"));
+                }
+                match name {
+                    "roll_worlds" => t.roll.worlds = value as usize,
+                    "roll_depth" => t.roll.depth = value as i64,
+                    "roll_q" => t.roll.top_q = value as usize,
+                    "roll_p" => t.roll.top_p = value as usize,
+                    "roll_mix" => t.roll.mix = value,
+                    _ => t.roll.prior = value,
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "peek_hand" | "idle_pp" | "idle_tries" | "step_alpha" | "mull_worlds" => {
+                if value < 0.0 || (name == "step_alpha" && value > 1.0) || (name == "idle_tries" && value < 1.0) {
+                    return Err(format!("{name} is out of range"));
+                }
+                match name {
+                    "peek_hand" => t.hand.peek = value != 0.0,
+                    "idle_pp" => t.hand.idle = value,
+                    "idle_tries" => t.hand.tries = value as usize,
+                    "step_alpha" => {
+                        t.step_alpha = value;
+                        if let Some(n) = &mut t.net {
+                            n.step_alpha = value;
+                        }
+                    }
+                    _ => t.mull_worlds = value as usize,
+                }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "policy_only" => {
+                t.policy_only = value != 0.0;
                 t.lines.invalidate();
                 return Ok(0);
             }
@@ -645,6 +741,7 @@ pub unsafe extern "C" fn swb_teacher_set_value_fn(t: *mut TeacherHandle, f: Opti
             f,
             ctx: ctx as usize,
             alpha: alpha.clamp(0.0, 1.0),
+            step_alpha: t.step_alpha,
             opp: None,
             root: std::sync::atomic::AtomicI64::new(0),
             heur: Heuristic { w: t.ev.w.clone() },
@@ -654,6 +751,56 @@ pub unsafe extern "C" fn swb_teacher_set_value_fn(t: *mut TeacherHandle, f: Opti
         t.lines.invalidate();
         Ok(0)
     })
+}
+
+/// 方策（形勢と手の点数を返すコールバック）を設定する。使い方は `roll_*` と `policy_prior` で決める。f を NULL にすると外す。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_set_policy_fn(t: *mut TeacherHandle, f: Option<PolicyFn>, ctx: *mut std::ffi::c_void) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        t.policy = f.map(|f| Policy { f, ctx: ctx as usize });
+        t.lines.invalidate();
+        Ok(0)
+    })
+}
+
+/// 探索の評価値 `q` と方策から手を選び直す。設定がなければ None。
+fn with_policy(t: &mut TeacherHandle, env: &mut Env, q: &[(u16, f32)], seed: u64) -> Result<Option<u16>, String> {
+    let Some(p) = t.policy else { return Ok(None) };
+    if (t.roll.worlds == 0 && t.roll.prior <= 0.0) || q.len() < 2 {
+        return Ok(None);
+    }
+    let lp = p.log_probs(env)?;
+    // 同じ札の重複の手には点数が付かない（-1e9）。加点は下限で切る
+    let bonus = |a: u16| t.roll.prior * lp[a as usize].max(-10.0);
+    let pick = |v: &[(u16, f32)]| v.iter().copied().fold(None, |m: Option<(u16, f32)>, x| if m.is_some_and(|b| b.1 >= x.1) { m } else { Some(x) }).map(|b| b.0);
+    let scored: Vec<(u16, f32)> = q.iter().map(|&(a, v)| (a, v + bonus(a))).collect();
+    if t.roll.worlds == 0 {
+        return Ok(pick(&scored));
+    }
+    let mut by_q = scored.clone();
+    by_q.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut cands: Vec<u16> = by_q.iter().take(t.roll.top_q).map(|x| x.0).collect();
+    for a in rollout::best_actions(&lp, t.roll.top_p) {
+        // 探索が外した手（前と同じ局面に戻る手など）は候補にしない
+        if !cands.contains(&a) && q.iter().any(|x| x.0 == a) {
+            cands.push(a);
+        }
+    }
+    if cands.len() < 2 {
+        return Ok(cands.first().copied());
+    }
+    let v = rollout::rollout(&p, env, &t.belief, &t.hand, &cands, t.roll.worlds, t.roll.depth, seed, t.cfg.threads)?;
+    t.last_roll = cands.iter().copied().zip(v).collect();
+    let mixed: Vec<(u16, f32)> = t
+        .last_roll
+        .iter()
+        .map(|&(a, v)| {
+            let s = q.iter().find(|x| x.0 == a).map_or(v, |x| x.1);
+            (a, (1.0 - t.roll.mix) * v + t.roll.mix * s + bonus(a))
+        })
+        .collect();
+    Ok(pick(&mixed))
 }
 
 /// マリガンで残す札を決める。ids[i] を counts[i] 枚まで残し、ほかは全部戻す。n が 0 なら従来のコスト基準（3 以下を残す）。成功で 0。
@@ -671,6 +818,55 @@ pub unsafe extern "C" fn swb_teacher_set_mulligan(t: *mut TeacherHandle, ids: *c
             }
         }
         Ok(0)
+    })
+}
+
+/// 方策にマリガンを選ばせる。学習と同じマリガンの局面を作り、配られた札が `hand` と同じになる種を探して、そこで一番高い手を選ぶ。
+/// `me` は 0 が先攻、1 が後攻。`decks` は先攻・後攻の順に 40 枚ずつ。
+/// 返り値は、下から順に `hand[i]` を戻すかどうかのビット。失敗で -1。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_policy_mulligan(t: *mut TeacherHandle, class_a: i64, class_b: i64, decks: *const i64, me: i32, hand: *const i64, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let p = t.policy.ok_or("mulligan needs a model with policy weights")?;
+        if decks.is_null() || hand.is_null() || !(0..=1).contains(&me) || !(1..=4).contains(&n) {
+            return Err("bad mulligan input".into());
+        }
+        let (all, want) = (std::slice::from_raw_parts(decks, 80), std::slice::from_raw_parts(hand, n as usize));
+        let card = |ids: &[i64]| swb_core::env::deck_from_ids(ids).map_err(|e| e.to_string());
+        let mut env = Env::new(card(&all[..40])?, class_a, card(&all[40..])?, class_b, 0);
+        env.core.cfg.starting_player = Some(0);
+        let sorted = |v: &[i64]| {
+            let mut v = v.to_vec();
+            v.sort_unstable();
+            v
+        };
+        let goal = sorted(want);
+        for seed in 0..3_000_000u64 {
+            env.reset(seed).map_err(|e| format!("{e:?}"))?;
+            let dealt: Vec<i64> = env.core.state.players[me as usize].hand.iter().take(want.len()).map(|c| c.definition.card_id).collect();
+            if sorted(&dealt) != goal {
+                continue;
+            }
+            if me == 1 {
+                env.step(swb_core::env::CHOICE_OFFSET).map_err(|e| format!("{e:?}"))?;
+            }
+            if env.decision_player() != i64::from(me) {
+                return Err("not my mulligan".into());
+            }
+            let a = p.act(&mut env, &mut rollout::Tried::default())? as usize;
+            let mask = a.checked_sub(swb_core::env::CHOICE_OFFSET).filter(|&m| m < 1 << want.len()).ok_or("not a mulligan action")?;
+            // 並びが違うことがあるので、同じ札どうしを対応させる
+            let mut used = vec![false; dealt.len()];
+            let mut out = 0;
+            for (i, id) in want.iter().enumerate() {
+                let j = (0..dealt.len()).find(|&j| !used[j] && dealt[j] == *id).ok_or("hand mismatch")?;
+                used[j] = true;
+                out |= ((mask >> j & 1) as i32) << i;
+            }
+            return Ok(out);
+        }
+        Err("no seed deals this hand".into())
     })
 }
 
@@ -694,6 +890,61 @@ fn mulligan_by_table(env: &mut Env, table: &HashMap<i64, usize>) -> Option<usize
     }
     let a = swb_core::env::CHOICE_OFFSET + mask;
     env.action_mask().is_ok_and(|m| m.get(a).copied().unwrap_or(false)).then_some(a)
+}
+
+/// マリガンのあと、自分が手を選べる局面まで進める。
+/// 価値は次に手を選ぶ側の視点で計算するので、相手の番のままだと自分の手札が入力に入らず、どの残し方も同じ値になる。
+/// 相手はコスト 3 以下を残し、先攻の 1 ターン目は何もしないとみなす。
+fn until_my_turn(env: &mut Env, me: i64) -> Result<(), String> {
+    for _ in 0..4 {
+        if env.core.terminated() || env.decision_player() == me {
+            break;
+        }
+        let a = if env.core.state.phase() == swb_core::state::Phase::Mulligan {
+            let hand = &env.core.p(1 - me).hand;
+            let n = env.core.cfg.starting_hand.min(hand.len());
+            swb_core::env::CHOICE_OFFSET
+                + hand.iter().take(n).enumerate().filter(|(_, c)| c.definition.cost > 3).map(|(i, _)| 1 << i).sum::<usize>()
+        } else {
+            swb_core::env::END_TURN
+        };
+        env.step(a).map_err(|e| format!("opponent {a}: {e:?}"))?;
+    }
+    Ok(())
+}
+
+/// マリガンの手を価値で選ぶ：残し方（最大 16 通り）ごとに、同じ `worlds` 個の世界で引き直したあとの価値を平均する。
+/// 価値だけで比べ、手書き評価は混ぜない。最良の手と、手ごとの平均を返す。マリガンの手番でなければ None。
+fn mulligan_by_value(env: &mut Env, belief: &Belief, net: &CallbackEval, worlds: usize, seed: u64) -> Result<Option<(u16, Vec<(u16, f32)>)>, String> {
+    if worlds == 0 || env.core.terminated() || env.core.state.phase() != swb_core::state::Phase::Mulligan {
+        return Ok(None);
+    }
+    let me = env.decision_player();
+    let acts: Vec<u16> =
+        env.action_mask().map_err(|e| format!("{e:?}"))?.iter().enumerate().filter(|(_, &b)| b).map(|(i, _)| i as u16).collect();
+    let mut rng = swb_core::search::rng::Rng::new(seed);
+    let mut sum = vec![0f64; acts.len()];
+    for _ in 0..worlds {
+        let w = compact::sample_world(env, me, belief, &HandCfg::default(), rng.next_u64()).map_err(|e| format!("{e:?}"))?;
+        let next = acts
+            .iter()
+            .map(|&a| {
+                let mut e = w.clone();
+                e.step(a as usize).map_err(|e| format!("mulligan {a}: {e:?}"))?;
+                until_my_turn(&mut e, me)?;
+                Ok::<_, String>(e)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let items: Vec<_> = next.iter().map(|e| swb_core::search::eval::EvalPosition::new(e, me)).collect();
+        let mut v = vec![0f32; items.len()];
+        net.run(net.f, net.ctx, &items, &mut v, 1.0);
+        for (s, x) in sum.iter_mut().zip(&v) {
+            *s += f64::from(*x);
+        }
+    }
+    let q: Vec<(u16, f32)> = acts.iter().zip(&sum).map(|(&a, s)| (a, (s / worlds as f64) as f32)).collect();
+    let best = q.iter().copied().fold(None, |m: Option<(u16, f32)>, x| if m.is_some_and(|b| b.1 >= x.1) { m } else { Some(x) });
+    Ok(best.map(|b| (b.0, q)))
 }
 
 /// 相手視点の観測（相手が次に手を選ぶ局面）だけを別のコールバックで採点する。`swb_teacher_set_value_fn` の後に呼ぶ。
@@ -850,11 +1101,27 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         let t = t.as_mut().ok_or("null teacher")?;
         let env = env.as_mut().ok_or("null env")?;
         t.last_q.clear();
+        t.last_roll.clear();
         // 探索せずに手を返すときに、前の手の記録が残らないようにする
         t.last = CompactStats::default();
+        if t.policy_only {
+            let p = t.policy.ok_or("policy_only needs a model with policy weights")?;
+            return Ok(i32::from(p.act(env, &mut t.tried)?));
+        }
         if t.cfg.reuse_lines {
             if let Some(a) = t.lines.take(env) {
                 t.memory.visit(env);
+                return Ok(i32::from(a));
+            }
+        }
+        if let Some(net) = t.net.as_ref().filter(|_| t.mull_worlds > 0) {
+            let seed = t.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x3A11;
+            if let Some((a, q)) = mulligan_by_value(env, &t.belief, net, t.mull_worlds, seed)? {
+                if net.failed.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    return Err("value callback failed".into());
+                }
+                t.memory.visit(env);
+                t.last_q = q;
                 return Ok(i32::from(a));
             }
         }
@@ -891,7 +1158,7 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         let aggro = aggro::Aggro { inner: base, cfg: acfg, root: env.decision_player() };
         let ev: &dyn Evaluator = if acfg.active() { &aggro } else { base };
         let out = if t.compact {
-            analyze_compact(env, &t.cfg, &t.belief, ev, seed, &visited, &mut t.last, t.deeper, t.race)
+            analyze_compact(env, &t.cfg, &t.belief, ev, seed, &visited, &mut t.last, t.deeper, t.race, t.hand)
         } else {
             analyze_chunked(env, &t.cfg, &t.belief, ev, seed, &visited, t.world_chunk)
         };
@@ -906,7 +1173,13 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         t.calls = t.calls.wrapping_add(1);
         t.last_q = out.q.clone();
         // 倒し切れる手順があるときは加点で手を変えない
-        let action = if out.all_lethal { out.action } else { with_prior(&out.q, &t.prior).unwrap_or(out.action) };
+        let action = if out.all_lethal {
+            out.action
+        } else if let Some(a) = with_policy(t, env, &out.q, seed ^ 0x5011)? {
+            a
+        } else {
+            with_prior(&out.q, &t.prior).unwrap_or(out.action)
+        };
         if t.cfg.reuse_lines {
             let line: &[u16] = if out.all_lethal { &out.line } else { &[] };
             t.lines.store(env, line, action);
@@ -1001,9 +1274,7 @@ pub unsafe extern "C" fn swb_env_sample(t: *mut TeacherHandle, env: *const Env, 
     guarded(std::ptr::null_mut(), || {
         let t = t.as_ref().ok_or("null teacher")?;
         let env = env.as_ref().ok_or("null env")?;
-        let mut rng = swb_core::search::rng::Rng::new(seed);
-        let world = swb_core::search::determinize::determinize(env, env.decision_player(), &t.belief, &mut rng)
-            .map_err(|e| format!("determinize: {e:?}"))?;
+        let world = compact::sample_world(env, env.decision_player(), &t.belief, &t.hand, seed).map_err(|e| format!("determinize: {e:?}"))?;
         Ok(Box::into_raw(Box::new(world)))
     })
 }
@@ -1038,4 +1309,73 @@ pub unsafe extern "C" fn swb_env_status(env: *mut Env) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn swb_env_turn(env: *mut Env) -> i64 {
     guarded(-1, || Ok(env.as_ref().ok_or("null env")?.core.turn()))
+}
+
+/// 局面を複製する。`swb_env_free` で解放。失敗で null。
+#[no_mangle]
+pub unsafe extern "C" fn swb_env_clone(env: *const Env) -> *mut Env {
+    guarded(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(env.as_ref().ok_or("null env")?.clone()))))
+}
+
+/// n 個の局面の観測（n×1792）と合法手（n×112）をまとめて書く。合法手は本番のエクストラPPの使い方に合わせて減らす（rollout::arena_mask）。手の説明は作らない。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_envs_obs(envs: *const *mut Env, n: i32, obs: *mut u8, mask: *mut u8) -> i32 {
+    guarded(-1, || {
+        if envs.is_null() || obs.is_null() || mask.is_null() || n < 0 {
+            return Err("bad buffer".into());
+        }
+        let osz = swb_core::obs_v4::OBS_V4_SIZE;
+        for i in 0..n as usize {
+            let env = (*envs.add(i)).as_mut().ok_or("null env")?;
+            let row = std::slice::from_raw_parts_mut(obs.add(i * osz), osz);
+            let me = env.decision_player();
+            swb_core::search::eval::EvalPosition::new(env, me).encode_policy(row).map_err(|e| format!("{e:?}"))?;
+            let m = env.action_mask().map_err(|e| format!("{e:?}"))?;
+            for (a, &legal) in m.iter().enumerate().take(ACTION_SIZE) {
+                *mask.add(i * ACTION_SIZE + a) = legal as u8;
+            }
+            rollout::arena_mask(env, row, std::slice::from_raw_parts_mut(mask.add(i * ACTION_SIZE), ACTION_SIZE))?;
+        }
+        Ok(0)
+    })
+}
+
+/// 直近の `swb_teacher_act` で、続きを方策で打って比べた候補と平均の形勢を書く。書いた個数を返す（比べていなければ 0）。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_last_roll(t: *mut TeacherHandle, actions: *mut i32, values: *mut f32, cap: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_ref().ok_or("null teacher")?;
+        if actions.is_null() || values.is_null() || cap < 0 {
+            return Err("bad buffer".into());
+        }
+        let n = t.last_roll.len().min(cap as usize);
+        for (i, &(a, v)) in t.last_roll.iter().take(n).enumerate() {
+            *actions.add(i) = i32::from(a);
+            *values.add(i) = v;
+        }
+        Ok(n as i32)
+    })
+}
+
+/// 指定した手 `actions`（n 個）ごとに、同じ `worlds` 個の世界で打ち、続きを両者とも方策で `depth` 手番先まで進めた形勢の平均（手番の側から見た -1〜1）を `out` に書く。
+/// 候補の絞り込みをせず、どの手も同じ条件で比べるためのもの（候補から漏れた手の調査、学習の教師作り）。`swb_teacher_set_policy_fn` が必要。成功で 0。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_rollout(t: *mut TeacherHandle, env: *mut Env, actions: *const i32, n: i32, worlds: i32, depth: i32, seed: u64, out: *mut f32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let env = env.as_mut().ok_or("null env")?;
+        if actions.is_null() || out.is_null() || n <= 0 || worlds <= 0 || depth <= 0 {
+            return Err("bad rollout arguments".into());
+        }
+        let p = t.policy.ok_or("no policy")?;
+        let mask = env.action_mask().map_err(|e| format!("mask: {e:?}"))?;
+        let acts = std::slice::from_raw_parts(actions, n as usize);
+        if acts.iter().any(|&a| a < 0 || !mask.get(a as usize).copied().unwrap_or(false)) {
+            return Err("illegal action".into());
+        }
+        let acts: Vec<u16> = acts.iter().map(|&a| a as u16).collect();
+        let v = rollout::rollout(&p, env, &t.belief, &t.hand, &acts, worlds as usize, i64::from(depth), seed, t.cfg.threads)?;
+        std::slice::from_raw_parts_mut(out, n as usize).copy_from_slice(&v);
+        Ok(0)
+    })
 }
