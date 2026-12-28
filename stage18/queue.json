@@ -19,7 +19,8 @@
   "start": "v3.pt",
   "set": [
    "goal_samples=1e8",
-   "lr=6e-5"
+   "lr=1.2e-4",
+   "outer=2.0"
   ]
  },
  {
@@ -27,7 +28,8 @@
   "start": "nm6.pt",
   "set": [
    "goal_samples=1e8",
-   "lr=6e-5"
+   "lr=1.2e-4",
+   "outer=2.0"
   ]
  },
  {
@@ -35,7 +37,8 @@
   "start": "v3.pt",
   "set": [
    "goal_samples=1e8",
-   "lr=6e-5"
+   "lr=1.2e-4",
+   "outer=2.0"
   ]
  },
  {
@@ -43,14 +46,17 @@
   "start": "v3.pt",
   "set": [
    "goal_samples=1e8",
-   "lr=6e-5"
+   "lr=1.2e-4",
+   "outer=2.0"
   ]
  },
  {
   "deck": "elf_tempo",
   "start": "v3.pt",
   "set": [
-   "goal_samples=1e8"
+   "goal_samples=1e8",
+   "lr=1.2e-4",
+   "outer=2.0"
   ]
  }
 ]

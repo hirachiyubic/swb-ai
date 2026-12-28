@@ -71,7 +71,7 @@ while not head.get("done"):
     total = sum(k for k, _ in got.values())
     step = acc / total
     agree = float(step[:n_net].square().sum()) / max(1e-20, sq / total)  # 台どうしの向きのそろい具合（1 = 同じ、1/台数 = ばらばら）
-    G = G + step
+    G = G + C.get("outer", 1.0) * step  # 平均すると台ごとのばらつきが消えて 1 歩が小さくなるので、大きめに進める設定
     for w, s in got:
         used[w] = max(used.get(w, 0), s); seen[w] = now
     before, samples, games, no = samples, samples + total, games + sum(g for _, g in got.values()), no + 1
