@@ -111,6 +111,9 @@ public static partial class SwbNative
     [LibraryImport(Lib)]
     private static unsafe partial int swb_teacher_last_roll(IntPtr t, int* actions, float* values, int cap);
 
+    [LibraryImport(Lib)]
+    private static unsafe partial int swb_teacher_policy_mulligan(IntPtr t, long classA, long classB, long* decks, int me, long* hand, int n);
+
     [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
     private static unsafe int ValueCallback(IntPtr ctx, byte* obs, int n, float* output)
     {
@@ -365,6 +368,21 @@ public static partial class SwbNative
                 if (a < 0) throw new SwbNativeException(TakeError());
                 return a;
             }
+        }
+
+        /// <summary>方策が選ぶマリガン。戻す札の、hand の中での番号を返す。decks は先攻・後攻のデッキ。</summary>
+        public unsafe List<int> PolicyMulligan(IReadOnlyList<int> first, int firstClass, IReadOnlyList<int> second, int secondClass, bool isFirst, IReadOnlyList<int> hand)
+        {
+            if (first.Count != 40 || second.Count != 40) throw new SwbNativeException($"デッキが 40 枚ではありません（{first.Count}・{second.Count}）");
+            var d = first.Concat(second).Select(x => (long)x).ToArray();
+            var h = hand.Select(x => (long)x).ToArray();
+            lock (Gate)
+                fixed (long* pd = d, ph = h)
+                {
+                    int bits = swb_teacher_policy_mulligan(_h, firstClass, secondClass, pd, isFirst ? 0 : 1, ph, h.Length);
+                    if (bits < 0) throw new SwbNativeException(TakeError());
+                    return Enumerable.Range(0, h.Length).Where(i => (bits >> i & 1) == 1).ToList();
+                }
         }
 
         /// <summary>直近の Act の、手ごとの平均評価値（-1〜1）。リーサル計算で決めたときは空。</summary>

@@ -17,6 +17,8 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
     private readonly RuleBot _fallback;
     private readonly IReadOnlyDictionary<int, int>? _mulliganKeep;
     private readonly int _secondPlan;
+    /// <summary>--search policy_only=1。手・効果の選択・マリガンを、すべて方策の一番高い手で決める。</summary>
+    private readonly bool _policyOnly;
     private PolicyModel? _oppValueModel;
     private int? _oppValueClass;
     private bool _oppValueOn;
@@ -52,9 +54,10 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         _mulliganKeep = mulliganKeep;
         // 後攻の方針（エクストラPPは探索側、マリガンはこちら）
         _secondPlan = (int)(search?.GetValueOrDefault("second_plan") ?? 0f);
+        _policyOnly = (search?.GetValueOrDefault("policy_only") ?? 0f) != 0f;
         _fallback = new RuleBot(cards) { MulliganKeep = mulliganKeep };
         _log = log ?? (_ => { });
-        Name = $"teacher:{worlds}:{beam}" + (valueModel is null ? "" : $":value{valueAlpha}") + (priorModel is null ? "" : $":prior{priorWeight}");
+        Name = _policyOnly ? "policy_only" : $"teacher:{worlds}:{beam}" + (valueModel is null ? "" : $":value{valueAlpha}") + (priorModel is null ? "" : $":prior{priorWeight}");
     }
 
     public string Name { get; }
@@ -106,7 +109,7 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
                     if (i >= 0)
                     {
                         SearchMoves++;
-                        if (pool[i].Candidate.Kind == ActKind.EndTurn && GivesUp(view, pool, _hopeless))
+                        if (!_policyOnly && pool[i].Candidate.Kind == ActKind.EndTurn && GivesUp(view, pool, _hopeless))
                         {
                             // どの手順でも次に負けると読むと、探索はどれも同じ点と見て何も出さずに終える。相手が見落とすかもしれないので、出せる札は出す
                             int k = _fallback.Choose(view, pool.Select(p => p.Candidate).ToList());
@@ -128,6 +131,11 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
                     _log($"  探索に失敗（{(opt.History ? "履歴あり" : "履歴なし")}・{(opt.Crests ? "紋章あり" : "紋章なし")}）: {e.Message}");
                 }
             }
+        }
+        if (_policyOnly && pool.Any(c => c.Candidate.Kind == ActKind.Mulligan) && PolicyMulligan(state, view, pool) is { } m)
+        {
+            SearchMoves++;
+            return m;
         }
         if (_mulliganKeep is not null)
         {
@@ -222,7 +230,18 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             chosen = acts.FirstOrDefault(x => x.Action == a) ?? throw new SwbNativeException($"探索の手 {a} が合法手にありません");
         }
         var cand = SwbCoreAdapter.ToCandidate(chosen.Desc, specDoc.RootElement);
-        int index = ArenaPolicyBot.IndexOf(pool.Select(p => p.Candidate).ToList(), cand);
+        var candidates = pool.Select(p => p.Candidate).ToList();
+        int index = ArenaPolicyBot.IndexOf(candidates, cand);
+        // 方策だけのとき、AiRENA に通らない手なら、次に点数の高い手にする（同じ局面で聞き直すと、まだ出していない手が返る）
+        for (int k = 0; _policyOnly && index < 0 && k < 16; k++)
+        {
+            _log($"  対応なし: {cand}。次に点数の高い手にします");
+            a = _teacher.Act(env);
+            chosen = acts.FirstOrDefault(x => x.Action == a) ?? throw new SwbNativeException($"方策の手 {a} が合法手にありません");
+            if (chosen.Desc.GetProperty("type").GetString() == "use_extra_pp") continue;
+            cand = SwbCoreAdapter.ToCandidate(chosen.Desc, specDoc.RootElement);
+            index = ArenaPolicyBot.IndexOf(candidates, cand);
+        }
         if (index < 0)
         {
             _log($"  対応なし: {cand} src={cand.Source} / 候補: {string.Join(", ", pool.Select(p => $"{p.Candidate.Kind}:{p.Candidate.Source}"))}");
@@ -237,6 +256,8 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
             var opts = env.Actions();
             if (opts.Count == 0 || opts.Any(o => o.Desc.GetProperty("type").GetString() != "choose")) break;
             int c = _teacher.Act(env);
+            // 取り消しは AiRENA に送れないので、方策だけのときは次に点数の高い選択にする
+            for (int j = 0; _policyOnly && j < opts.Count && IsCancel(opts.First(o => o.Action == c).Desc); j++) c = _teacher.Act(env);
             var targets = opts.Where(o => !IsControl(o.Desc)).ToList();
             int rel = targets.FindIndex(o => o.Action == c);
             if (rel < 0) break; // 確定・取り消しは送らない
@@ -252,6 +273,32 @@ public sealed class ArenaTeacherBot : IArenaBot, IDisposable
         }
         return index;
     }
+
+    /// <summary>方策が選んだマリガンに合う候補の番号。選べなければ null（表に任せる）。</summary>
+    private int? PolicyMulligan(GameStateResponse state, GameView view, IReadOnlyList<ArenaCandidate> pool)
+    {
+        try
+        {
+            var decks = new[] { state.Battle.First, state.Battle.Second }.Select(p => p.InitialDeck.Select(c => c.CardId).ToList()).ToArray();
+            var back = _teacher.PolicyMulligan(decks[0], Decks.ClassOf(decks[0]), decks[1], Decks.ClassOf(decks[1]), view.IsFirst, view.Hand.Select(h => h.CardId).ToList());
+            var slots = back.Select(i => view.Hand[i].Slot).ToHashSet();
+            for (int i = 0; i < pool.Count; i++)
+                if (pool[i].Candidate.Kind == ActKind.Mulligan && slots.SetEquals(pool[i].Candidate.Replace ?? []))
+                {
+                    _log("  マリガンを方策で選びました");
+                    return i;
+                }
+            _log("  方策のマリガンが候補にありません。表で選びます");
+        }
+        catch (SwbNativeException e)
+        {
+            _log($"  方策のマリガンに失敗: {e.Message}。表で選びます");
+        }
+        return null;
+    }
+
+    private static bool IsCancel(JsonElement desc) =>
+        IsControl(desc) && desc.GetProperty("option").GetProperty("option_id").GetString()!.EndsWith("cancel");
 
     private static bool IsControl(JsonElement desc)
     {

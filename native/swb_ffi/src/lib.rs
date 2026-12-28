@@ -440,6 +440,10 @@ pub struct TeacherHandle {
     /// 方策（手の選び方）と、その組み込み方（rollout.rs）。
     policy: Option<Policy>,
     roll: RolloutCfg,
+    /// 探索とリーサル計算をせず、方策の点数が一番高い手をそのまま打つ。
+    policy_only: bool,
+    /// policy_only で、この手番に打った局面と手（同じ局面に戻ったら別の手にする）。
+    tried: rollout::Tried,
     /// 直近の手で、続きを打って比べた候補と平均の形勢。
     last_roll: Vec<(u16, f32)>,
     /// 探索の前に行うリーサル計算（lethal.rs）。nodes が 0 なら行わない。
@@ -516,6 +520,8 @@ pub extern "C" fn swb_teacher_new(worlds: i32, beam: i32, seed: u64) -> *mut Tea
             mull_worlds: 0,
             policy: None,
             roll: RolloutCfg::default(),
+            policy_only: false,
+            tried: rollout::Tried::default(),
             last_roll: vec![],
             lethal: LethalCfg::default(),
             lethal_stats: LethalStats::default(),
@@ -654,6 +660,11 @@ pub unsafe extern "C" fn swb_teacher_set_param(t: *mut TeacherHandle, name: *con
                     }
                     _ => t.mull_worlds = value as usize,
                 }
+                t.lines.invalidate();
+                return Ok(0);
+            }
+            "policy_only" => {
+                t.policy_only = value != 0.0;
                 t.lines.invalidate();
                 return Ok(0);
             }
@@ -807,6 +818,55 @@ pub unsafe extern "C" fn swb_teacher_set_mulligan(t: *mut TeacherHandle, ids: *c
             }
         }
         Ok(0)
+    })
+}
+
+/// 方策にマリガンを選ばせる。学習と同じマリガンの局面を作り、配られた札が `hand` と同じになる種を探して、そこで一番高い手を選ぶ。
+/// `me` は 0 が先攻、1 が後攻。`decks` は先攻・後攻の順に 40 枚ずつ。
+/// 返り値は、下から順に `hand[i]` を戻すかどうかのビット。失敗で -1。
+#[no_mangle]
+pub unsafe extern "C" fn swb_teacher_policy_mulligan(t: *mut TeacherHandle, class_a: i64, class_b: i64, decks: *const i64, me: i32, hand: *const i64, n: i32) -> i32 {
+    guarded(-1, || {
+        let t = t.as_mut().ok_or("null teacher")?;
+        let p = t.policy.ok_or("mulligan needs a model with policy weights")?;
+        if decks.is_null() || hand.is_null() || !(0..=1).contains(&me) || !(1..=4).contains(&n) {
+            return Err("bad mulligan input".into());
+        }
+        let (all, want) = (std::slice::from_raw_parts(decks, 80), std::slice::from_raw_parts(hand, n as usize));
+        let card = |ids: &[i64]| swb_core::env::deck_from_ids(ids).map_err(|e| e.to_string());
+        let mut env = Env::new(card(&all[..40])?, class_a, card(&all[40..])?, class_b, 0);
+        env.core.cfg.starting_player = Some(0);
+        let sorted = |v: &[i64]| {
+            let mut v = v.to_vec();
+            v.sort_unstable();
+            v
+        };
+        let goal = sorted(want);
+        for seed in 0..3_000_000u64 {
+            env.reset(seed).map_err(|e| format!("{e:?}"))?;
+            let dealt: Vec<i64> = env.core.state.players[me as usize].hand.iter().take(want.len()).map(|c| c.definition.card_id).collect();
+            if sorted(&dealt) != goal {
+                continue;
+            }
+            if me == 1 {
+                env.step(swb_core::env::CHOICE_OFFSET).map_err(|e| format!("{e:?}"))?;
+            }
+            if env.decision_player() != i64::from(me) {
+                return Err("not my mulligan".into());
+            }
+            let a = p.act(&mut env, &mut rollout::Tried::default())? as usize;
+            let mask = a.checked_sub(swb_core::env::CHOICE_OFFSET).filter(|&m| m < 1 << want.len()).ok_or("not a mulligan action")?;
+            // 並びが違うことがあるので、同じ札どうしを対応させる
+            let mut used = vec![false; dealt.len()];
+            let mut out = 0;
+            for (i, id) in want.iter().enumerate() {
+                let j = (0..dealt.len()).find(|&j| !used[j] && dealt[j] == *id).ok_or("hand mismatch")?;
+                used[j] = true;
+                out |= ((mask >> j & 1) as i32) << i;
+            }
+            return Ok(out);
+        }
+        Err("no seed deals this hand".into())
     })
 }
 
@@ -1044,6 +1104,10 @@ pub unsafe extern "C" fn swb_teacher_act(t: *mut TeacherHandle, env: *mut Env) -
         t.last_roll.clear();
         // 探索せずに手を返すときに、前の手の記録が残らないようにする
         t.last = CompactStats::default();
+        if t.policy_only {
+            let p = t.policy.ok_or("policy_only needs a model with policy weights")?;
+            return Ok(i32::from(p.act(env, &mut t.tried)?));
+        }
         if t.cfg.reuse_lines {
             if let Some(a) = t.lines.take(env) {
                 t.memory.visit(env);

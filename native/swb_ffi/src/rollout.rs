@@ -118,6 +118,12 @@ impl Policy {
         Ok((v, lg, seen))
     }
 
+    /// 点数が一番高い手。この手番で前と同じ局面に戻っていたら、そこで打っていない手にする。
+    pub fn act(&self, env: &mut Env, tried: &mut Tried) -> Result<u16, String> {
+        let (_, lg, seen) = self.eval(&mut [env])?;
+        tried.choose(env.core.turn(), seen[0], &lg).ok_or_else(|| "no legal action".into())
+    }
+
     /// いまの局面の、手ごとの確率の対数。
     pub fn log_probs(&self, env: &mut Env) -> Result<Vec<f32>, String> {
         let (_, lg, _) = self.eval(&mut [env])?;
@@ -134,27 +140,32 @@ pub fn best_actions(scores: &[f32], n: usize) -> Vec<u16> {
     o.into_iter().take(n).map(|a| a as u16).collect()
 }
 
+/// 1 つの手番で打った、局面のハッシュと手。
+#[derive(Default)]
+pub struct Tried {
+    turn: i64,
+    moves: Vec<(u64, u16)>,
+}
+
 /// 続きを打っている 1 局。
 struct Game {
     /// 候補の番号。
     cand: usize,
     env: Env,
-    turn: i64,
-    /// この手番で打った、局面のハッシュと手。
-    tried: Vec<(u64, u16)>,
+    tried: Tried,
 }
 
-impl Game {
+impl Tried {
     /// 方策の一番高い手。ただし、この手番で前と同じ局面に戻っていたら、そこで打っていない手にする
     /// （融合の相手を選んでは取り消す手のように、一番高い手だけを打つと終わらない繰り返しがある）。
-    fn choose(&mut self, seen: u64, scores: &[f32]) -> Option<u16> {
-        if self.turn != self.env.core.turn() {
-            self.turn = self.env.core.turn();
-            self.tried.clear();
+    fn choose(&mut self, turn: i64, seen: u64, scores: &[f32]) -> Option<u16> {
+        if self.turn != turn {
+            self.turn = turn;
+            self.moves.clear();
         }
         let order = best_actions(scores, scores.len());
-        let a = order.iter().copied().find(|&a| !self.tried.contains(&(seen, a))).or(order.first().copied())?;
-        self.tried.push((seen, a));
+        let a = order.iter().copied().find(|&a| !self.moves.contains(&(seen, a))).or(order.first().copied())?;
+        self.moves.push((seen, a));
         Some(a)
     }
 }
@@ -168,7 +179,7 @@ fn play(p: &Policy, root: &Env, me: i64, belief: &Belief, hand: &HandCfg, cands:
         for (c, &a) in cands.iter().enumerate() {
             let mut e = w.clone();
             e.step(a as usize).map_err(|e| format!("action {a}: {e:?}"))?;
-            live.push(Game { cand: c, turn: e.core.turn(), env: e, tried: vec![] });
+            live.push(Game { cand: c, env: e, tried: Tried::default() });
         }
     }
     for step in 0.. {
@@ -192,7 +203,8 @@ fn play(p: &Policy, root: &Env, me: i64, belief: &Belief, hand: &HandCfg, cands:
                 sum[g.cand] += f64::from(if g.env.decision_player() == me { v[i] } else { -v[i] });
                 continue;
             }
-            let a = g.choose(seen[i], &lg[i * ACTION_SIZE..(i + 1) * ACTION_SIZE]).ok_or("no legal action")?;
+            let turn = g.env.core.turn();
+            let a = g.tried.choose(turn, seen[i], &lg[i * ACTION_SIZE..(i + 1) * ACTION_SIZE]).ok_or("no legal action")?;
             g.env.step(a as usize).map_err(|e| format!("rollout action {a}: {e:?}"))?;
             next.push(g);
         }
