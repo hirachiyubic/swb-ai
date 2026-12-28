@@ -55,7 +55,7 @@ def init(q, root):
     local = Path.home() / "cpu_token" / "code"
     foes = ["nm6.pt", "v4.pt", "v3.pt", "fc50M.bin"]  # 先に終わったデッキのモデルも、練習相手に加える
     foes += [str(max((x.top / "runs" / d["deck"] / "steps").glob("step_*M.pt"))) for d in queue() if (x.top / "runs" / d["deck"] / "DONE").exists()]
-    subprocess.run([sys.executable, "-B", str(local / "init_run.py"), "--root", str(root), "--start", str(local / q["start"]), "--set", f'focus="focus_{q["deck"]}.json"', f"foes={json.dumps(foes)}", *q.get("set", [])], check=True)
+    subprocess.run([sys.executable, "-B", str(local / "init_run.py"), "--root", str(root), "--start", str(local / q["start"]), "--critic", q.get("critic", "critic_nm6.pt"), "--set", f'focus="focus_{q["deck"]}.json"', f"foes={json.dumps(foes)}", *q.get("set", [])], check=True)
 
 
 def measure():

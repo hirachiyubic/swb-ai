@@ -86,5 +86,16 @@
    "outer=2.0",
    "ent=3e-3"
   ]
+ },
+ {
+  "deck": "witch_chimera_r2",
+  "start": "chimera_r1.pt",
+  "critic": "critic_chimera.pt",
+  "set": [
+   "goal_samples=2e8",
+   "lr=1.5e-4",
+   "outer=2.0",
+   "ent=3e-3"
+  ]
  }
 ]

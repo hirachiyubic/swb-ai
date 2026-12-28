@@ -9,6 +9,7 @@ from pathlib import Path
 ap = argparse.ArgumentParser()
 ap.add_argument("--root", type=Path, required=True)
 ap.add_argument("--start", type=Path, required=True)
+ap.add_argument("--critic", default="critic_nm6.pt", help="はじめの価値ネット（code/ の中のファイル名）")
 ap.add_argument("--set", nargs="*", default=[])
 x = ap.parse_args()
 from common import *  # noqa: E402,F403
@@ -20,10 +21,10 @@ C = {"ver": 1, "focus": "focus_nightmare6.json", "foes": ["nm6.pt", "v4.pt", "v3
      "outer": 1.0, "critic_samples": 5e6, "goal_samples": 1.5e8, "round_sec": 90, "ema_samples": 1e7, "pool_samples": 1e7, "step_samples": 1e7}
 
 
-def critic_nm6():
-    """nm6 の学習が終わったときの価値ネットから始める（teacher.bin のものより、いまの方策に合っている）。"""
+def first_critic():
+    """前の学習が終わったときの価値ネットから始める（teacher.bin のものより、いまの方策に合っている）。"""
     c = Critic()
-    c.load_state_dict(torch.load(HERE / "critic_nm6.pt"))
+    c.load_state_dict(torch.load(HERE / x.critic))
     return c
 
 
@@ -33,7 +34,7 @@ for kv in x.set:
     C[k] = json.loads(v)
 if (x.root / "config.json").exists():
     raise SystemExit("もう始まっています。別のフォルダにしてください")
-net, critic = net_of(x.start), critic_nm6()
+net, critic = net_of(x.start), first_critic()
 write_json(x.root / "config.json", C)
 (x.root / "work").mkdir(exist_ok=True)
 write_bin(x.root / "global" / "g000001.bin", pack(net, critic), False, samples=0, games=0, used={}, seen={}, done=False)
