@@ -1,7 +1,7 @@
 """1 つのコマンドで、準備・開始・再開・見守りをする。9 分ほどで戻るので、「終わりました」が出るまで同じコマンドをくり返す。
 
-    python3 /mnt/project-files/cpu_token/code/run.py --worker 7      作業役（番号は重ねない）
-    python3 /mnt/project-files/cpu_token/code/run.py --merge          まとめ役（1 台だけ）
+    python3 /mnt/project-files/cpu_token_classes/code/run.py --worker 7      作業役（番号は重ねない）
+    python3 /mnt/project-files/cpu_token_classes/code/run.py --merge          まとめ役（1 台だけ）
 
 学習は裏で動き続ける。もし止まっていたら、このコマンドがまとめたモデルから始め直す。
 """
@@ -19,9 +19,10 @@ ap = argparse.ArgumentParser()
 g = ap.add_mutually_exclusive_group(required=True)
 g.add_argument("--worker", type=int)
 g.add_argument("--merge", action="store_true")
-ap.add_argument("--root", type=Path, default=Path("/mnt/project-files/cpu_token/nm6"))
-ap.add_argument("--code", type=Path, default=Path("/mnt/project-files/cpu_token/code"))
+ap.add_argument("--root", type=Path, default=Path("/mnt/project-files/cpu_token_classes/runs/none"))
+ap.add_argument("--code", type=Path, default=Path("/mnt/project-files/cpu_token_classes/code"))
 ap.add_argument("--threads", type=int, default=os.cpu_count())
+ap.add_argument("--prepare", action="store_true", help="準備だけして終わる")
 ap.add_argument("--wait", type=float, default=9.5, help="見守る分数")
 x = ap.parse_args()
 t_end = time.time() + 60 * x.wait
@@ -110,6 +111,8 @@ def done():
 
 
 prepare()
+if x.prepare:
+    raise SystemExit(0)
 update()
 fails = 0
 while True:

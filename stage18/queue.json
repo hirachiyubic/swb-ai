@@ -1,0 +1,56 @@
+[
+ {
+  "deck": "nemesis_doll",
+  "start": "v3.pt",
+  "set": [
+   "goal_samples=1e8"
+  ]
+ },
+ {
+  "deck": "witch_spell2",
+  "start": "v3.pt",
+  "set": [
+   "goal_samples=1e8",
+   "lr=6e-5"
+  ]
+ },
+ {
+  "deck": "dragon_face",
+  "start": "v3.pt",
+  "set": [
+   "goal_samples=1e8",
+   "lr=6e-5"
+  ]
+ },
+ {
+  "deck": "nightmare_aggro",
+  "start": "nm6.pt",
+  "set": [
+   "goal_samples=1e8",
+   "lr=6e-5"
+  ]
+ },
+ {
+  "deck": "royal_enhance",
+  "start": "v3.pt",
+  "set": [
+   "goal_samples=1e8",
+   "lr=6e-5"
+  ]
+ },
+ {
+  "deck": "bishop_rabbit",
+  "start": "v3.pt",
+  "set": [
+   "goal_samples=1e8",
+   "lr=6e-5"
+  ]
+ },
+ {
+  "deck": "elf_tempo",
+  "start": "v3.pt",
+  "set": [
+   "goal_samples=1e8"
+  ]
+ }
+]
