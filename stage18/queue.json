@@ -76,5 +76,15 @@
    "lr=1.2e-4",
    "outer=2.0"
   ]
+ },
+ {
+  "deck": "witch_chimera_1229",
+  "start": "v3.pt",
+  "set": [
+   "goal_samples=2e8",
+   "lr=1.5e-4",
+   "outer=2.0",
+   "ent=3e-3"
+  ]
  }
 ]
