@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>全デッキ順番学習の進捗</title>
+<meta name="claude:search" content="Live progress page for a round-robin training loop: ten card-game models are trained one after another, measured, and fed back as practice opponents. Shows the current stage, a progress bar, each deck's win rate, a matchup table and the history. It refreshes itself from project files.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d0e18);--ink:light-dark(#14110f,#eceaf4);--sub:light-dark(#5d5b66,#a5a3b5);--line:light-dark(#dcdbe2,#2b2c3d);--soft:light-dark(#eeeef4,#1a1b2a);--ac:light-dark(#1d2bd8,#8f99ff);--band:light-dark(#1d2bd8,#1a2296);--bad:light-dark(#b3261e,#ff9b92)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Zen Kaku Gothic New",system-ui,sans-serif;overflow-x:clip;font-variant-numeric:tabular-nums}
+.in{max-width:1040px;margin:auto;padding:0 18px}
+header{background:var(--band);color:#fff;padding:22px 0 26px}
+h1{font-size:18px;font-weight:500;margin:0 0 14px}
+#now{font-size:clamp(30px,8vw,50px);line-height:1.12;font-weight:700;margin:0;overflow-wrap:anywhere}
+#sub{margin:8px 0 18px}
+.bar{height:16px;background:#ffffff40;border-radius:8px;overflow:hidden}.bar i{display:block;height:100%;background:#fff;width:0;transition:width .6s}
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:12px 20px;margin:18px 0 0}
+.nums b{display:block;font-size:24px;line-height:1.2}.nums span{font-size:14px}
+ol.step{list-style:none;display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 0;padding:0}
+ol.step li{padding:4px 12px;border:1px solid #ffffff70;border-radius:16px;font-size:14px}ol.step li.on{background:#fff;color:#1d2bd8;font-weight:700}
+h2{font-size:24px;line-height:1.3;margin:40px 0 4px}.note{color:var(--sub);font-size:14px;margin:0 0 14px;max-width:46em}
+.deck{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) 7.5em;gap:4px 16px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
+.deck small{color:var(--sub);font-size:13px;display:block;line-height:1.4}.deck.on{background:var(--soft);margin:0 -10px;padding-inline:10px}
+.t{position:relative;height:14px;background:var(--soft);border-radius:3px}.on .t{background:var(--line)}.t i{position:absolute;inset:0 auto 0 0;background:var(--ac);border-radius:3px}.t::after{content:"";position:absolute;left:50%;top:-4px;bottom:-4px;width:2px;background:var(--ink)}
+.v{text-align:right;font-size:20px;font-weight:700;line-height:1.2}
+.scroll{overflow-x:auto}table{border-collapse:collapse;font-size:14px;width:100%}td,th{padding:8px 10px;border-top:1px solid var(--line);text-align:right;white-space:nowrap;font-weight:400}th{color:var(--sub)}.name{text-align:left;position:sticky;left:0;background:var(--bg);color:var(--ink)}
+.low{color:var(--bad);font-weight:700}
+footer{color:var(--sub);font-size:14px;padding:30px 0 50px}
+button{font:inherit;min-height:44px;padding:0 18px;border:1px solid currentColor;border-radius:22px;background:none;color:inherit;cursor:pointer}button:focus-visible{outline:3px solid var(--ac)}
+#msg:not(:empty){padding:12px 14px;margin:18px 0 0;background:var(--soft)}
+@media(max-width:600px){.deck{grid-template-columns:minmax(0,1fr) 7em}.deck .t{grid-column:1/-1;grid-row:2}}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style></head><body>
+<header><div class="in"><h1>全デッキを順番に鍛える</h1><p id="now">読み込み中</p><p id="sub"></p><div class="bar"><i id="bar"></i></div><div class="nums" id="nums"></div>
+<ol class="step"><li data-p="train">学習する</li><li data-p="measure">勝率を測る</li><li data-p="next">練習相手に反映する</li></ol></div></header>
+<main class="in"><div id="msg" role="status"></div>
+<h2>デッキごとの強さ</h2><p class="note">汎用の練習相手v4に対する勝率です。縦線が50%。相手は毎回同じなので、伸びを比べられます。</p><div id="decks"></div>
+<h2>練習相手どうしの相性</h2><p class="note">左のデッキが、上の練習相手に勝つ割合です。45%未満は赤い字にしています。測定が終わったデッキから埋まります。</p><div class="scroll"><table id="mat"></table></div>
+<h2>これまでの結果</h2><p class="note">学習の前と後を同じ条件で比べ、良くなったときだけ練習相手を入れ替えます。</p><div class="scroll"><table id="hist"></table></div>
+</main><footer class="in"><p id="upd"></p><button id="re">いま更新する</button><p>共有フォルダの記録を、この画面が20秒ごとに直接読んでいます。LLMは使っていません。</p></footer>
+<script>{
+const $=i=>document.getElementById(i),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),pc=v=>v==null?'–':(v*100).toFixed(1)+'%',pt=v=>(v>=0?'+':'−')+Math.abs(v*100).toFixed(1),man=n=>n>=1e8?(n/1e8).toFixed(2)+'億':Math.round(n/1e4).toLocaleString()+'万',hm=t=>new Date(t*1e3).toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+let F=null,pre=null,busy=0,last=0;
+const text=async p=>new TextDecoder().decode((await F.read(p)).bytes);
+const rel=p=>pre+String(p).replace(/^.*\/project-files\//,'');
+async function find(){ // 共有フォルダの中での道順の書き方を確かめる
+  let c;do{const r=await F.list(c?{cursor:c}:{});for(const e of r.entries){const m=e.path.match(/^(.*?)cpu_league\/?$/);if(m){pre=m[1];return}}c=r.cursor}while(c);pre=''}
+const quiet=async p=>{try{return await text(p)}catch(e){if(e.code==='not_found'||e.code==='changed')return null;throw e}};
+async function load(){
+  if(busy||!F)return;busy=1;
+  try{if(pre==null)await find();
+    const s=JSON.parse(await text(pre+'cpu_league/state.json')),root=s.run||(s.phase==='wait'&&s.before&&s.before.run);let rows=[],goal=s.goal||0;
+    if(root){const t=await quiet(rel(root)+'/merge.jsonl');rows=(t||'').trim().split('\n').filter(Boolean).flatMap(l=>{try{return[JSON.parse(l)]}catch{return[]}});if(!s.run)goal=s.before.goal}
+    draw(s,rows,goal);last=Date.now();$('msg').textContent=''
+  }catch(e){$('msg').textContent=e.code==='not_granted'?'共有フォルダを読む許可がないので表示できません。ページを開き直すと、もう一度たずねられることがあります。':e.code==='not_found'?'学習の記録が見つかりません。このプロジェクトを開ける人だけが見られます。':'いま読み込めませんでした。次の更新でもう一度試します。'}
+  busy=0;stamp()}
+function draw(s,rows,goal){
+  const M=s.members,o=s.order.filter(k=>M[k]),N=k=>M[k]?M[k].title:k,L=rows[rows.length-1],R=rows.slice(-6),pr=s.phase,tr=pr==='train'||pr==='wait';
+  const i=o.indexOf(s.deck),done=L?L.samples:0,sp=R.length>1?(L.samples-R[0].samples)/(L.time-R[0].time):0,left=sp&&goal>done?(goal-done)/sp:0;
+  $('now').textContent=pr==='done'?'予定の学習がすべて終わりました':pr==='wait'?(s.before?s.before.title:'開始を待っています'):N(s.deck)+(pr==='train'?'を学習中':pr==='measure'?'の勝率を測定中':'の結果を反映中');
+  $('sub').textContent=pr==='wait'?'これが終わると、順番の学習が1周目の1番目から始まります':pr==='done'?'':`${s.cycle}周目（全${s.cycles}周）の${i+1}番目、全${o.length}段階`;
+  $('bar').style.width=(pr==='done'?100:pr==='measure'||pr==='next'?100:goal?Math.min(100,done/goal*100):0)+'%';
+  const st=L&&Date.now()/1e3-L.time>600&&tr;
+  $('nums').innerHTML=L&&tr?[[man(done)+' / '+man(goal),'学習した場面'],[left?hm(Date.now()/1e3+left):'–','この段階が終わる見込み'],[L.workers+'台',st?'10分以上、新しい記録がありません':'動いているCPU'],[Math.round(sp).toLocaleString(),'1秒あたりの場面']].map(([a,b])=>`<div><b>${E(a)}</b><span>${E(b)}</span></div>`).join(''):'';
+  document.querySelectorAll('.step li').forEach(l=>l.classList.toggle('on',l.dataset.p===pr));
+  $('decks').innerHTML=o.map((k,j)=>{const m=M[k],h=s.history.filter(x=>x.deck===k),v=m.v4&&m.v4.win,f=h[0]&&h[0].old.v4.win,on=k===s.deck&&pr!=='done',d=h.some(x=>x.cycle===s.cycle);
+    return`<div class="deck${on?' on':''}"><div>${E(m.title)}<small>${on?'いま鍛えています':d?'この周は終わり':(j+1)+'番目'}${m.ver?'、入れ替え'+E(m.ver)+'回':''}</small></div><div class="t">${v!=null?`<i style="width:${v*100}%"></i>`:''}</div><div class="v">${pc(v)}<small>${v==null?'未測定':h.length?'開始から'+pt(v-f):`先攻${Math.round(m.v4.first*100)}・後攻${Math.round(m.v4.second*100)}`}</small></div></div>`}).join('');
+  const c=o.filter(k=>M[k].cards),r=o.filter(k=>M[k].by);
+  $('mat').innerHTML=r.length?'<tr><th class="name">自分のデッキ</th>'+c.map(k=>`<th>${E(N(k))}</th>`).join('')+'</tr>'+r.map(k=>`<tr><td class="name">${E(N(k))}</td>`+c.map(q=>{const v=M[k].by[q];return`<td class="${v<.45?'low':''}">${v==null?'–':Math.round(v*100)+'%'}</td>`}).join('')+'</tr>').join(''):'<tr><td class="name">最初の測定を待っています</td></tr>';
+  $('hist').innerHTML=s.history.length?'<tr><th class="name">デッキ</th><th>時刻</th><th>v4に勝つ割合</th><th>練習相手に勝つ割合</th><th>結果</th></tr>'+[...s.history].reverse().map(h=>`<tr><td class="name">${E(h.cycle)}周目 ${E(N(h.deck))}</td><td>${hm(h.time)}</td><td>${pc(h.old.v4.win)} → ${pc(h.new.v4.win)}</td><td>${pc(h.old.league.win)} → ${pc(h.new.league.win)}</td><td>${h.adopted?'入れ替え':'見送り'}</td></tr>`).join(''):'<tr><td class="name">まだありません</td></tr>'}
+const stamp=()=>{$('upd').textContent=last?`${Math.round((Date.now()-last)/1e3)}秒前に読み込みました`:''};
+$('re').onclick=load;setInterval(stamp,1000);setInterval(()=>document.hidden||load(),20000);document.addEventListener('visibilitychange',()=>document.hidden||load());
+(async()=>{F=window.claude?await claude.use('files'):null;if(!F){$('now').textContent='この画面では表示できません';$('msg').textContent='プロジェクトのメンバーとして、claude.aiで開いてください。';return}load()})();
+}</script></body></html>
