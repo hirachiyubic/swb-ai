@@ -55,16 +55,16 @@ async function load(){
   }catch(e){$('msg').textContent=e.code==='not_granted'?'共有フォルダを読む許可がないので表示できません。ページを開き直すと、もう一度たずねられることがあります。':e.code==='not_found'?'学習の記録が見つかりません。このプロジェクトを開ける人だけが見られます。':'いま読み込めませんでした。次の更新でもう一度試します。'}
   busy=0;stamp()}
 function draw(s,rows,goal){
-  const M=s.members,o=s.order.filter(k=>M[k]),N=k=>M[k]?M[k].title:k,L=rows[rows.length-1],R=rows.slice(-6),pr=s.phase,tr=pr==='train'||pr==='wait';
-  const i=o.indexOf(s.deck),done=L?L.samples:0,sp=R.length>1?(L.samples-R[0].samples)/(L.time-R[0].time):0,left=sp&&goal>done?(goal-done)/sp:0;
+  const M=s.members,o=s.order.filter(k=>M[k]),S=s.stages||{},N=k=>S[k]||(M[k]?M[k].title:k),L=rows[rows.length-1],R=rows.slice(-6),pr=s.phase,tr=pr==='train'||pr==='wait';
+  const i=s.order.indexOf(s.deck),done=L?L.samples:0,sp=R.length>1?(L.samples-R[0].samples)/(L.time-R[0].time):0,left=sp&&goal>done?(goal-done)/sp:0;
   $('now').textContent=pr==='done'?'予定の学習がすべて終わりました':pr==='wait'?(s.before?s.before.title:'開始を待っています'):N(s.deck)+(pr==='train'?'を学習中':pr==='measure'?'の勝率を測定中':'の結果を反映中');
-  $('sub').textContent=pr==='wait'?'これが終わると、順番の学習が1周目の1番目から始まります':pr==='done'?'':`${s.cycle}周目（全${s.cycles}周）の${i+1}番目、全${o.length}段階`;
+  $('sub').textContent=pr==='wait'?'これが終わると、順番の学習が1周目の1番目から始まります':pr==='done'?'':`${s.cycle}周目（全${s.cycles}周）の${i+1}番目、全${s.order.length}段階`;
   $('bar').style.width=(pr==='done'?100:pr==='measure'||pr==='next'?100:goal?Math.min(100,done/goal*100):0)+'%';
   const st=L&&Date.now()/1e3-L.time>600&&tr;
   $('nums').innerHTML=L&&tr?[[man(done)+' / '+man(goal),'学習した場面'],[left?hm(Date.now()/1e3+left):'–','この段階が終わる見込み'],[L.workers+'台',st?'10分以上、新しい記録がありません':'動いているCPU'],[Math.round(sp).toLocaleString(),'1秒あたりの場面']].map(([a,b])=>`<div><b>${E(a)}</b><span>${E(b)}</span></div>`).join(''):'';
   document.querySelectorAll('.step li').forEach(l=>l.classList.toggle('on',l.dataset.p===pr));
-  $('decks').innerHTML=o.map((k,j)=>{const m=M[k],h=s.history.filter(x=>x.deck===k),v=m.v4&&m.v4.win,f=h[0]&&h[0].old.v4.win,on=k===s.deck&&pr!=='done',d=h.some(x=>x.cycle===s.cycle);
-    return`<div class="deck${on?' on':''}"><div>${E(m.title)}<small>${on?'いま鍛えています':d?'この周は終わり':(j+1)+'番目'}${m.ver?'、入れ替え'+E(m.ver)+'回':''}</small></div><div class="t">${v!=null?`<i style="width:${v*100}%"></i>`:''}</div><div class="v">${pc(v)}<small>${v==null?'未測定':h.length?'開始から'+pt(v-f):`先攻${Math.round(m.v4.first*100)}・後攻${Math.round(m.v4.second*100)}`}</small></div></div>`}).join('');
+  $('decks').innerHTML=o.map((k,j)=>{const m=M[k],h=s.history.filter(x=>x.deck===k),v=m.v4&&m.v4.win,f=h[0]&&h[0].old.v4.win,on=k===(s.member||s.deck)&&pr!=='done',d=h.some(x=>x.cycle===s.cycle);
+    return`<div class="deck${on?' on':''}"><div>${E(m.title)}<small>${on?'いま鍛えています':d?'この周は終わり':(s.order.indexOf(k)+1)+'番目'}${m.ver?'、入れ替え'+E(m.ver)+'回':''}</small></div><div class="t">${v!=null?`<i style="width:${v*100}%"></i>`:''}</div><div class="v">${pc(v)}<small>${v==null?'未測定':h.length?'開始から'+pt(v-f):`先攻${Math.round(m.v4.first*100)}・後攻${Math.round(m.v4.second*100)}`}</small></div></div>`}).join('');
   const c=o.filter(k=>M[k].cards),r=o.filter(k=>M[k].by);
   $('mat').innerHTML=r.length?'<tr><th class="name">自分のデッキ</th>'+c.map(k=>`<th>${E(N(k))}</th>`).join('')+'</tr>'+r.map(k=>`<tr><td class="name">${E(N(k))}</td>`+c.map(q=>{const v=M[k].by[q];return`<td class="${v<.45?'low':''}">${v==null?'–':Math.round(v*100)+'%'}</td>`}).join('')+'</tr>').join(''):'<tr><td class="name">最初の測定を待っています</td></tr>';
   $('hist').innerHTML=s.history.length?'<tr><th class="name">デッキ</th><th>時刻</th><th>v4に勝つ割合</th><th>練習相手に勝つ割合</th><th>結果</th><th>専用AIが動かす相手</th></tr>'+[...s.history].reverse().map(h=>`<tr><td class="name">${E(h.cycle)}周目 ${E(N(h.deck))}</td><td>${hm(h.time)}</td><td>${pc(h.old.v4.win)} → ${pc(h.new.v4.win)}</td><td>${pc(h.old.league.win)} → ${pc(h.new.league.win)}</td><td>${h.adopted?'入れ替え':'見送り'}</td><td>${Math.round((h.league_frac??.2)*100)}%</td></tr>`).join(''):'<tr><td class="name">まだありません</td></tr>'}

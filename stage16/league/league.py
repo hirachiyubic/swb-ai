@@ -60,10 +60,16 @@ def py(name, *a):
     subprocess.run([sys.executable, "-B", str(LOCAL / name), *map(str, a)], check=True)
 
 
-def league_of(s, me=None):
-    """練習相手の一覧。w は当たりやすさ（前回の勝率が低い相手ほど大きい）。"""
-    by = (s["members"].get(me) or {}).get("by") or {}
-    return [{"name": k, "class_id": m["class_id"], "cards": m["cards"], "file": m["file"], "w": round(max(0.15, 1 - by.get(k, 0.5)) ** 2, 4)} for k, m in s["members"].items() if m.get("cards")]
+def league_of(s, me=None, st=None):
+    """練習相手の一覧。w は当たりやすさ（前回の勝率が低い相手ほど大きい。st の mult で増やせる）。
+    特定の相手だけを狙うメンバー（for つき）は、はっきり強くなっていれば、その相手の練習にだけ入る。"""
+    by, st = (s["members"].get(me) or {}).get("by") or {}, st or {}
+    M = {k: m for k, m in s["members"].items() if m.get("cards")}
+    if st.get("league"):
+        names = st["league"]
+    else:
+        names = [k for k, m in M.items() if m.get("for") and me in m["for"] and m.get("strong")] + [k for k, m in M.items() if not m.get("for")]
+    return [{"name": k, "class_id": M[k]["class_id"], "cards": M[k]["cards"], "file": M[k]["file"], "w": round(max(0.15, 1 - by.get(k, 0.5)) ** 2 * st.get("mult", {}).get(k, 1), 4)} for k in names]
 
 
 # ---------------------------------------------------------------- 作業役
@@ -90,13 +96,18 @@ def worker():
 
 # ---------------------------------------------------------------- まとめ役
 def start(s, plan, deck):
-    m, n = s["members"][deck], s["cycle"]
+    st = plan.get("stages", {}).get(deck, {})
+    mk, n = st.get("member", deck), s["cycle"]
+    if st.get("from") and mk not in s["members"]:  # 別のメンバーの最新版から、新しいメンバーを作る
+        o = s["members"][st["from"]]
+        s["members"][mk] = {**{k: o[k] for k in ("cls", "class_id", "focus", "file", "critic")}, "cards": sorted(o["cards"], reverse=True), "title": st["title"], "for": st["for"], "ver": 0, "v4": o.get("v4")}
+    m = s["members"][mk]
     root = x.top / "runs" / f"c{n:02d}_{deck}"
     if not any((root / "global").glob("g*.bin")):
         shutil.rmtree(root, ignore_errors=True)
-        sets = {"focus": m.get("focus"), "foes": plan["foes"] + [s["members"][k]["file"] for k in ("generic",) if k in s["members"] and k != deck], "league": league_of(s, deck), "ver": 3, **plan["set"], **plan.get("sets", {}).get(deck, {})}
+        sets = {"focus": m.get("focus"), "foes": plan["foes"] + [s["members"][k]["file"] for k in ("generic",) if k in s["members"] and k != mk], "league": league_of(s, mk, st), "ver": 3, **plan["set"], **st.get("set", {})}
         py("init_run.py", "--root", root, "--start", m["file"], "--critic", m["critic"], "--set", *[f"{k}={json.dumps(v)}" for k, v in sets.items()])
-    s.update(order=plan["order"], cycles=plan["cycles"], deck=deck, phase="train", run=str(root), goal=read(root / "config.json")["goal_samples"], since=time.time())
+    s.update(order=plan["order"], cycles=plan["cycles"], deck=deck, member=mk, stages={k: v["title"] for k, v in plan.get("stages", {}).items()}, phase="train", run=str(root), goal=read(root / "config.json")["goal_samples"], since=time.time())
     save(s)
 
 
@@ -115,12 +126,13 @@ def result(files):
 
 
 def measure(s, plan):
-    root, m = Path(s["run"]), s["members"][s["deck"]]
+    st, mk = plan.get("stages", {}).get(s["deck"], {}), s.get("member") or s["deck"]
+    root, m = Path(s["run"]), s["members"][mk if mk in s["members"] else s["deck"]]
     new = max((root / "steps").glob("step_*M.pt"))
     job = root / "measure" / "job.json"
     if not job.exists():
         job.parent.mkdir(exist_ok=True)
-        job.write_text(json.dumps({"focus": m.get("focus"), "league": league_of(s), "models": {"old": m["file"], "new": str(new)}, "games": plan["games"]}))
+        job.write_text(json.dumps({"focus": m.get("focus"), "league": league_of(s, mk, st), "models": {"old": m["file"], "new": str(new)}, "games": plan["games"]}))
     s.update(phase="measure", since=s["since"] if s["phase"] == "measure" else time.time())
     save(s)
     while True:
@@ -131,6 +143,9 @@ def measure(s, plan):
         again(3)
     r = result(files)
     gain = round((r["new"]["v4"]["win"] - r["old"]["v4"]["win"] + r["new"]["league"]["win"] - r["old"]["league"]["win"]) / 2, 4)
+    if st.get("gate") == "league":  # 特定の相手だけを狙う段階は、その相手への勝率だけで決める
+        gain = round(r["new"]["league"]["win"] - r["old"]["league"]["win"], 4)
+        m["strong"] = gain >= st.get("strong", 0.02)
     ok = gain > 0
     if ok:
         cr = x.top / "models" / f"{s['deck']}_c{s['cycle']:02d}.critic.pt"
@@ -174,10 +189,11 @@ def merge():
                     m.update(file=str(f), critic=str(c), fresh=True)
                     save(s)
             did = {h["deck"] for h in s["history"] if h["cycle"] == s["cycle"]}
-            rest = [d for d in plan["order"] if d not in did]
+            order = [d for d in plan["order"] if s["cycle"] == 1 or not plan.get("stages", {}).get(d, {}).get("once")]
+            rest = [d for d in order if d not in did]
             if not rest:
                 s["cycle"] += 1
-                rest = plan["order"]
+                rest = [d for d in plan["order"] if not plan.get("stages", {}).get(d, {}).get("once")]
             if s["cycle"] > plan["cycles"] or (x.top / "stop").exists():
                 s.update(phase="done", run=None, deck=None)
                 save(s); continue

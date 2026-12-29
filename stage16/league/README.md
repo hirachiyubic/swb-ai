@@ -9,3 +9,4 @@
 - 起動: `league.py --worker N`（1〜16）と `league.py --merge`
 - `index.html` は state.json と merge.jsonl を直接読む進捗画面
 - ここに無い部品は `/mnt/project-files/cpu_token_classes/code` と同じもの
+- 2026-12-29 追加: `plan.json` の `stages` で特別な段階を書ける。1周目の8番目のあとに、ナイトメアだけを狙うスペルウィッチ（witch_hunter、nightmare_c01 への勝率だけで採否、+2ポイント以上なら使う）と、ナイトメアの鍛え直し（nightmare_r）を1回ずつ

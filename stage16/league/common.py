@@ -87,8 +87,11 @@ class League:
         self.actors = [Actor(net_of(m["file"]), threads) for m in members]
         self.count = [Counter(m["cards"]) for m in self.m]
         self.memo = {}
+        self.exact = {tuple(m["cards"]): i for i, m in reversed(list(enumerate(members)))}  # 並び順まで同じなら、そのメンバー本人（同じ 40 枚で別のモデルを見分ける）
 
     def who(self, cards, cls):
+        if tuple(cards) in self.exact:
+            return self.exact[tuple(cards)]
         k = (cls, tuple(sorted(cards)))
         if k not in self.memo:
             c = Counter(k[1])
