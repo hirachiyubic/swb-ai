@@ -140,7 +140,7 @@ def measure(s, plan):
         m.update(file=str(keep), critic=str(cr), ver=m.get("ver", 0) + 1)
     b = r["new" if ok else "old"]
     m.update(v4=b["v4"], league=b["league"], by=b["by"], measured=time.time())
-    s["history"].append({"cycle": s["cycle"], "deck": s["deck"], "old": r["old"], "new": r["new"], "gain": gain, "adopted": ok, "time": time.time(), "run": str(root)})
+    s["history"].append({"cycle": s["cycle"], "deck": s["deck"], "old": r["old"], "new": r["new"], "gain": gain, "adopted": ok, "league_frac": (read(root / "config.json") or {}).get("league_frac"), "mirror_cap": (read(root / "config.json") or {}).get("mirror_cap", 1.0), "sec": round(time.time() - (read(root / "config.json") and (root / "config.json").stat().st_mtime)), "time": time.time(), "run": str(root)})
     (root / "DONE").write_text(time.strftime("%F %T"))
     s.update(phase="next")
     save(s)

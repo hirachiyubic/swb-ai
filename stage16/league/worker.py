@@ -60,7 +60,7 @@ torch.manual_seed(seed)
 N, T = C["envs"], C["horizon"]
 LG = League(C["league"], x.threads) if C["league"] else None
 watch_decks(Arena)
-ar = Arena(N, x.threads, add_league(make_decks(rng, focus=focus_of(C["focus"])), C["league"], C["league_decks"]), C["past_frac"] + (C["league_frac"] if LG else 0), seed, rng, C["second_frac"])
+ar = Arena(N, x.threads, cap_mirror(add_league(make_decks(rng, focus=focus_of(C["focus"])), C["league"], C["league_decks"]), (focus_of(C["focus"]) or {}).get("card_ids"), C.get("mirror_cap", 1.0)), C["past_frac"] + (C["league_frac"] if LG else 0), seed, rng, C["second_frac"])
 lg_slot = torch.zeros(N, dtype=torch.bool)  # 相手の番を、デッキごとの練習相手が打つ枠
 if LG:
     k_ = np.flatnonzero(ar.past)

@@ -118,6 +118,17 @@ def watch_decks(ar):
         Arena._new_pair = new
 
 
+def cap_mirror(d, cards, cap):
+    """自分とほぼ同じデッキ（40 枚のうち 35 枚以上が同じ）に当たる割合を、全体の cap までにする。"""
+    if cards and cap < 1:
+        c = Counter(cards)
+        same = [sum((Counter(p[0]) & c).values()) >= 35 for p in d.pool]
+        a, b = sum(w for w, s in zip(d.weights, same) if s), sum(w for w, s in zip(d.weights, same) if not s)
+        if a > cap * (a + b):
+            d.weights = [w * cap / a if s else w * (1 - cap) / b for w, s in zip(d.weights, same)]
+    return d
+
+
 def add_league(d, members, share):
     """練習相手のデッキそのものを、全体の share だけ混ぜる。勝率の低い相手ほど多く当たる。"""
     if members and share:
