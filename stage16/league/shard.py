@@ -56,10 +56,14 @@ for name, f in J["models"].items():
     me = Actor(net_of(f), TH)
     a = match(me, lambda o, m, i, ar: v4(o, m)[0], lambda rng: make_decks(rng, ["ranked"], focus=F), G, seed)
     b = match(me, lambda o, m, i, ar: lg.logits(o, m, torch.tensor([lg.who(*ar.opp_deck[int(k)]) for k in i])), only_league, G, seed + 7)
+    ex = {}
+    for j, (nm, g) in enumerate(J.get("extra", {}).items()):  # 決まったデッキだけ、試合を足してくわしく測る
+        c = match(me, lambda o, m, i, ar: lg.logits(o, m, torch.tensor([lg.who(*ar.opp_deck[int(k)]) for k in i])), lambda rng: add_league(make_decks(rng, ["ranked"], focus=F), [{**m, "w": 1} for m in J["league"] if m["name"] == nm], 1.0), g, seed + 101 + j)
+        ex[nm] = [sum(z[0] for z in c), len(c)]
     s = lambda r, k: [sum(z[0] for z in r if z[1] == k), sum(z[1] == k for z in r)]  # noqa: E731
     by = {}
     for w, _, dk in b:
         q = by.setdefault(J["league"][lg.who(*dk)]["name"], [0, 0]); q[0] += w; q[1] += 1
-    out[name] = {"v4": [s(a, 0), s(a, 1)], "league": [s(b, 0), s(b, 1)], "by": by}
+    out[name] = {"v4": [s(a, 0), s(a, 1)], "league": [s(b, 0), s(b, 1)], "by": by, "extra": ex}
 write_json(x.job.parent / f"w{x.worker:02d}.json", {**out, "sec": round(time.time() - t0)})
 print("測定", round(time.time() - t0), "秒", flush=True)

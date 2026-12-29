@@ -121,6 +121,8 @@ def result(files):
             o[r] = {"win": round((f[0] + b[0]) / (f[1] + b[1]), 4), "first": round(f[0] / f[1], 4), "second": round(b[0] / b[1], 4), "games": f[1] + b[1]}
         names = {n for d in files for n in d[k]["by"]}
         o["by"] = {n: round(sum(d[k]["by"].get(n, [0, 0])[0] for d in files) / max(1, sum(d[k]["by"].get(n, [0, 0])[1] for d in files)), 4) for n in sorted(names)}
+        ex = {n: [d[k]["extra"][n] for d in files if n in d[k].get("extra", {})] for n in {n for d in files for n in d[k].get("extra", {})}}
+        o["extra"] = {n: {"win": round(sum(a for a, _ in v) / sum(b for _, b in v), 4), "games": sum(b for _, b in v)} for n, v in sorted(ex.items())}
         out[k] = o
     return out
 
@@ -132,7 +134,7 @@ def measure(s, plan):
     job = root / "measure" / "job.json"
     if not job.exists():
         job.parent.mkdir(exist_ok=True)
-        job.write_text(json.dumps({"focus": m.get("focus"), "league": league_of(s, mk, st), "models": {"old": m["file"], "new": str(new)}, "games": plan["games"]}))
+        job.write_text(json.dumps({"focus": m.get("focus"), "league": league_of(s, mk, st), "models": {"old": m["file"], "new": str(new)}, "games": plan["games"], "extra": {k: -(-v // plan["workers"]) for k, v in st.get("extra", {}).items()}}))
     s.update(phase="measure", since=s["since"] if s["phase"] == "measure" else time.time())
     save(s)
     while True:
@@ -189,11 +191,16 @@ def merge():
                     m.update(file=str(f), critic=str(c), fresh=True)
                     save(s)
             did = {h["deck"] for h in s["history"] if h["cycle"] == s["cycle"]}
-            order = [d for d in plan["order"] if s["cycle"] == 1 or not plan.get("stages", {}).get(d, {}).get("once")]
-            rest = [d for d in order if d not in did]
+            def todo():
+                """この周でまだの段階。once は1周目だけ。if のメンバーがはっきり強くならなかったら飛ばす"""
+                G = plan.get("stages", {})
+                return [d for d in plan["order"] if d not in did and not (s["cycle"] > 1 and G.get(d, {}).get("once"))
+                        and not ((c := G.get(d, {}).get("if")) and s["members"].get(c, {}).get("strong") is False)]
+            rest = todo()
             if not rest:
                 s["cycle"] += 1
-                rest = [d for d in plan["order"] if not plan.get("stages", {}).get(d, {}).get("once")]
+                did = set()
+                rest = todo()
             if s["cycle"] > plan["cycles"] or (x.top / "stop").exists():
                 s.update(phase="done", run=None, deck=None)
                 save(s); continue
