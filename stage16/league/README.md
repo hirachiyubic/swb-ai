@@ -11,3 +11,4 @@
 - ここに無い部品は `/mnt/project-files/cpu_token_classes/code` と同じもの
 - 2026-12-29 追加: `plan.json` の `stages` で特別な段階を書ける。1周目の8番目のあとに、ナイトメアだけを狙うスペルウィッチ（witch_hunter、nightmare_c01 への勝率だけで採否、+2ポイント以上なら使う）と、ナイトメアの鍛え直し（nightmare_r）を1回ずつ
 - 2026-12-29 追加2: `if`（別の段階がはっきり強くなったときだけ進む）と `extra`（決まったデッキだけ試合を足して測る）。人形ネメシスのナイトメア狙い（nemesis_hunter）と、ナイトメアの鍛え直し2（nightmare_r2）
+- 2026-12-29 変更: 本人の指摘で、nemesis_hunter と nightmare_r2 は始める前に外した。1周で止まる設定（cycles=1）にし、2周目や新しい段階は本人の承認後に始める
